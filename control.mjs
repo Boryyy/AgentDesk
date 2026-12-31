@@ -1,5 +1,10 @@
 const base = "http://127.0.0.1:4747/api/";
 const argv = process.argv.slice(2);
+const extra = {};
+for (const name of ["model", "effort"]) {
+  const at = argv.indexOf("--" + name);
+  if (at >= 0) extra[name] = argv.splice(at, 2)[1];
+}
 const flag = argv.findIndex(
   (x) => x === "--provider" || x.startsWith("--provider="),
 );
@@ -148,6 +153,7 @@ else if (cmd === "team" || cmd === "hr") {
     scope,
     agents: ids,
     mode: "agent",
+    ...extra,
     provider,
     research: cmd === "research",
     brief: focus.join(" "),

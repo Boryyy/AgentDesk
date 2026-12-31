@@ -4,7 +4,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { cliAudit, codexArgs } from "./review.mjs";
+import { cliAudit, codexArgs, slow } from "./review.mjs";
 import { codexEnv, choose, discover } from "./providers.mjs";
 import { agents } from "./catalog.mjs";
 import { audit } from "./evidence.mjs";
@@ -93,9 +93,9 @@ async function codex(
       ...codexArgs(task.research),
       "--json",
       "-m",
-      model,
+      provider.model || model,
       "--effort",
-      effort,
+      provider.effort || effort,
       "--output-schema",
       schemaFile,
       "-c",
@@ -114,7 +114,7 @@ async function codex(
       env,
       windowsHide: true,
       signal,
-      timeout: 900000,
+      timeout: slow(provider) ? 1800000 : 900000,
     });
     let diagnostic = "",
       answer = "",
@@ -309,8 +309,16 @@ export async function runAgent(task, signal, notify = () => {}, invoke) {
   const items = [...reads.ranges.keys()].map((f) => available.get(f));
   const logs = audit({
     engine: isCodex
-      ? "Codex · " + model + " · " + effort + (task.research ? " + web" : "")
-      : provider.name + " · CLI default",
+      ? "Codex · " +
+        (provider.model || model) +
+        " · " +
+        (provider.effort || effort) +
+        (task.research ? " + web" : "")
+      : provider.name +
+        " · " +
+        (provider.model
+          ? provider.model + (provider.effort ? " · " + provider.effort : "")
+          : "CLI default"),
     kind: "agent",
     items,
     skipped,
@@ -318,7 +326,9 @@ export async function runAgent(task, signal, notify = () => {}, invoke) {
     scanMs: performance.now() - start,
     extras: {
       provider: provider.id,
-      ...(isCodex ? { model, effort } : {}),
+      ...(isCodex
+        ? { model: provider.model || model, effort: provider.effort || effort }
+        : { model: provider.model, effort: provider.effort }),
       usage,
       searches,
       calls: reads.activity.length,

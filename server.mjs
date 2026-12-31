@@ -13,7 +13,7 @@ function commitOf(root) {
     return git(root, "rev-parse", "--short", "HEAD").trim();
   } catch {}
 }
-import { review } from "./review.mjs";
+import { review, slow } from "./review.mjs";
 
 import {
   active,
@@ -135,7 +135,11 @@ function startVerify(run) {
         mode: "verify",
         project: projects.find((p) => p.id === run.project),
         scope: run.scope,
-        provider: choose(providers, run.provider, false),
+        provider: {
+          ...choose(providers, run.provider, false),
+          model: run.model,
+          effort: run.effort,
+        },
         findings,
       },
     });
@@ -178,7 +182,11 @@ async function execute(run, job, signal) {
       mode: run.mode,
       research: run.research,
       provider: run.provider
-        ? choose(providers, run.provider, run.research)
+        ? {
+            ...choose(providers, run.provider, run.research),
+            model: run.model,
+            effort: run.effort,
+          }
         : undefined,
       brief: run.brief,
       id: job.agent,
@@ -212,7 +220,11 @@ async function execute(run, job, signal) {
           if (!["agent", "deep"].includes(run.mode)) job.fault = "timeout";
           stop();
         },
-        ["agent", "deep"].includes(run.mode) ? 930000 : 120000,
+        ["agent", "deep"].includes(run.mode)
+          ? slow(run)
+            ? 1830000
+            : 930000
+          : 120000,
       );
       worker.once("error", reject);
       worker.on("message", (msg) => {
@@ -356,10 +368,26 @@ async function action(url, b) {
     const provider = ["agent", "codex"].includes(b.mode)
       ? choose(providers, b.provider, b.research)
       : undefined;
+    // An optional model and effort for this run, passed to the CLI as given.
+    const option = (v) =>
+      v === undefined ||
+      (typeof v === "string" && /^[a-z0-9][a-z0-9.[\]-]{0,63}$/i.test(v));
+    requireInput(
+      option(b.model) && option(b.effort),
+      "Invalid model or effort.",
+    );
+    const model = provider ? b.model : undefined,
+      effort = provider ? b.effort : undefined;
     const run = {
       id: randomUUID(),
       provider: provider?.id,
-      providerName: provider?.name,
+      providerName:
+        provider &&
+        provider.name +
+          (model ? " · " + model : "") +
+          (effort ? " " + effort : ""),
+      model,
+      effort,
       time: now(),
       project: p.id,
       root: p.root,

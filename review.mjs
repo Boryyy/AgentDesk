@@ -22,6 +22,7 @@ export const codexArgs = (web = false) => [
   ]),
 ];
 
+export const slow = (p) => ["max", "xhigh"].includes(p?.effort);
 export function invocation(provider, cwd, prompt, url) {
   const { id } = provider;
   const args = [...provider.args];
@@ -45,6 +46,8 @@ export function invocation(provider, cwd, prompt, url) {
       "--settings",
       JSON.stringify({ disableAllHooks: true }),
     );
+    if (provider.model) args.push("--model", provider.model);
+    if (provider.effort) args.push("--effort", provider.effort);
     if (url)
       args.push(
         "--mcp-config",
@@ -230,7 +233,11 @@ export async function cliAudit(
   signal,
   ask = request,
 ) {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(900000)]);
+  // The highest effort settings read more slowly, so they get twice the time.
+  const deadline = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(slow(provider) ? 1800000 : 900000),
+  ]);
   const format =
     "\nReply with only a JSON object matching this JSON Schema, without Markdown or surrounding commentary.\n" +
     JSON.stringify(schema);
