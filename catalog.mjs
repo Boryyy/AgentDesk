@@ -388,7 +388,9 @@ export function git(root, ...args) {
   );
 }
 export function inventory(p, deep = false) {
-  const dir = fs.realpathSync(p.root);
+  // The native form expands Windows short names such as RUNNER~1, so the
+  // per-file path check in the AI snapshot compares like with like.
+  const dir = fs.realpathSync.native(p.root);
   const files = [],
     trackedSecrets = [],
     dirs = new Set(),
