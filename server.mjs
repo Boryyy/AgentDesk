@@ -6,7 +6,7 @@ import { verify, comparison } from "./evidence.mjs";
 import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { dataDir, discover, choose, publicProviders } from "./providers.mjs";
-import { areas, agents, git } from "./catalog.mjs";
+import { areas, agents, git, checkSections } from "./catalog.mjs";
 // Lets a later verification say whether the code moved on after the audit.
 function commitOf(root) {
   try {
@@ -54,6 +54,7 @@ for (const p of projects) {
     !p.root
   )
     throw Error("Invalid project entry.");
+  checkSections(p);
   p.root = path.resolve(import.meta.dirname, p.root);
 }
 const test = process.argv.includes("--test-panel");

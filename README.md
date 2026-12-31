@@ -23,7 +23,26 @@ The first launch uses [projects.example.json](projects.example.json) to make Age
 ]
 ```
 
-The default sections are frontend, application and tests. Set `"layout": "platform"` on a project with separate site, portal, billing, admin, core and status areas. Projects are configured locally. No T3 installation or AI account is needed for local checks.
+The default sections are frontend, application and tests. To match your own repository, give a project a `sections` list:
+
+```json
+{
+  "id": "shop",
+  "name": "Shop",
+  "root": "../shop",
+  "sections": [
+    { "id": "api", "name": "API", "icon": "server", "paths": ["services/api"] },
+    { "id": "mobile", "name": "Mobile app", "icon": "smartphone", "paths": ["apps/*/lib", "**/*.swift"] },
+    { "id": "rest", "name": "Everything else" }
+  ]
+}
+```
+
+Each file goes to the first section with a matching path. A path covers the file or folder it names and everything inside it. `*` matches within one folder name and `**` crosses folders. A section without `paths` takes all remaining files. Without such a section, unmatched files stay out of reviews. Use up to 20 sections with lowercase IDs. `icon` is optional and takes an icon name from `public/icons.svg`. The older `"layout": "platform"` preset, with site, portal, billing, admin, core and status areas, still works.
+
+**Languages.** AI audits read JavaScript, TypeScript, PHP, Python, Ruby, Go, Rust, Java, Kotlin, Swift, C#, C, C++, Objective-C, Scala, Dart, Elixir, Lua, shell and PowerShell scripts, HTML, CSS, Sass, Less, Vue, Svelte, Astro, Twig, ERB, SQL, Markdown, YAML, TOML, GraphQL and Protobuf files, plus common manifests such as `package.json`, `composer.json`, `requirements.txt`, `go.mod`, `Gemfile`, `pom.xml`, `build.gradle` and `Dockerfile`. Quick checks and the deep scan cover JavaScript, TypeScript, PHP, CSS, HTML, SQL and Markdown only.
+
+Projects are configured locally. No T3 installation or AI account is needed for local checks.
 
 ## Choose a review
 
@@ -51,7 +70,7 @@ Install and sign in to the CLIs you want to use. Restart AgentDesk after changin
 
 Native sessions have up to 120 local calls. The JSON method allows up to five batches of eight requests, followed by a final report, with a transcript cutoff around 60,000 characters. It can start up to six CLI processes per specialist. All audits have a 15-minute limit per specialist. The gateway limits source tools to listing, literal search and reading numbered lines. AgentDesk runs each CLI in a temporary directory. A CLI is still a local program with its own permissions, configuration, plugins, provider and retention policy. Use trusted installations and inspect those settings before sharing private work.
 
-Codex uses its local login and prefers an existing `~/.codex-chatgpt` profile. Set `AGENTDESK_CODEX_MODEL` to choose an available model. Other CLIs use their own configured model. To pick a model for one run from the terminal, add `--model` and `--effort`, for example `node control.mjs audit agentdesk all bugs --provider claude --model fable --effort max`. They apply to Codex and Claude Code, and the verification pass uses the same settings. Runs at `max` or `xhigh` effort get 30 minutes per specialist instead of 15. AgentDesk never silently retries a job through another provider. Public web research is opt-in for Codex audits only.
+Codex uses its local login and prefers an existing `~/.codex-chatgpt` profile. Set `AGENTDESK_CODEX_MODEL` to choose an available model. Other CLIs use their own configured model. To pick a model for one run, fill in **Model** and **Effort** under the AI CLI in the run form. From the terminal, add `--model` and `--effort`, for example `node control.mjs audit agentdesk all bugs --provider claude --model fable --effort max`. They apply to Codex and Claude Code, and the verification pass uses the same settings. Runs at `max` or `xhigh` effort get 30 minutes per specialist instead of 15. AgentDesk never silently retries a job through another provider. Public web research is opt-in for Codex audits only.
 
 **Privacy and cost.** AI modes can send paths, instructions, findings and source text to the selected service. File exclusions and private-value filters are best effort. Web queries can reach other services. Each assignment can consume paid usage. Start with one specialist on code you may share. Use local modes to avoid AI usage.
 

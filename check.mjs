@@ -2,7 +2,15 @@ import fs from "node:fs";
 import { audit } from "./evidence.mjs";
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
-import { inventory, js, git, testFile, testArea, agents } from "./catalog.mjs";
+import {
+  inventory,
+  js,
+  code,
+  git,
+  testFile,
+  testArea,
+  agents,
+} from "./catalog.mjs";
 import ts from "typescript";
 import { special, specialist, matchesRole } from "./specialists.mjs";
 
@@ -353,7 +361,9 @@ export function run({ project, scope, id, mode, brief }) {
         .filter(
           (x) =>
             x.size < 2e6 &&
-            (/\.(css|php|html|vue|svelte)$/i.test(x.f) || js.test(x.f)),
+            (/\.(css|php|html|vue|svelte)$/i.test(x.f) ||
+              js.test(x.f) ||
+              code.test(x.f)),
         )
         .filter(
           (x) =>

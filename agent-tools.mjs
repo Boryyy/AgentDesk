@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { inventory } from "./catalog.mjs";
+import { inventory, readable } from "./catalog.mjs";
 
 function tool(name, description, properties, required = []) {
   return {
@@ -52,12 +52,7 @@ export function snapshot({ project, scope, id }) {
   for (const item of files) {
     const { f, size, section } = item;
     if (scope !== "all" && scope !== section) continue;
-    if (
-      !/\.(?:[cm]?[jt]sx?|php|css|html|md|vue|svelte|sql)$|(?:^|\/)package\.json$/i.test(
-        f,
-      )
-    )
-      continue;
+    if (!readable(f)) continue;
     if (
       /(?:^|\/)(?:[^/]*(?:credentials?|secrets?|\.env|\.dump|backup|customers?|payments?[-_.]export)[^/]*|[^/]*\.sql\.gz)$/i.test(
         f,

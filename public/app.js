@@ -352,10 +352,15 @@ function startForm(id, prior) {
     <div id="providerBox" hidden>
       <label for="provider">AI CLI</label>
       <select name="provider" id="provider">${data.providers.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select>
+      <div id="tuneBox" class="tune">
+        <div><label for="model">Model</label><input id="model" name="model" list="models" maxlength="64" autocomplete="off" spellcheck="false" placeholder="CLI default" value="${esc(prior?.model)}"><datalist id="models"></datalist></div>
+        <div><label for="effort">Effort</label><select id="effort" name="effort">${["", "low", "medium", "high", "xhigh", "max"].map((v) => `<option value="${v}" ${(prior?.effort || "") === v ? "selected" : ""}>${v || "Default"}</option>`).join("")}</select></div>
+        <small>Passed to the CLI as typed. Leave both on default if unsure. The xhigh and max levels double each specialist's time limit and use more allowance.</small>
+      </div>
       <p id="providerInfo" class="hint"></p>
       <div id="auditHint" class="proofMeta">
         <b id="providerMethod"></b>
-        <p>Each specialist gets up to 15 minutes to request files and inspect numbered lines. Each citation must match a logged read. No project tests run.</p>
+        <p>Each specialist gets up to <span id="timeLimit">15</span> minutes to request files and inspect numbered lines. Each citation must match a logged read. No project tests run.</p>
         <label class="researchOpt"><input type="checkbox" name="verify" ${prior?.verify === false ? "" : "checked"}>Verify findings afterwards</label>
         <small>A second pass re-reads each finding, tries to refute it and merges duplicates. Uses extra AI allowance.</small>
         <label class="researchOpt" id="researchBox"><input type="checkbox" id="webOpt" name="web" ${prior?.research ? "checked" : ""}>Allow public web research</label>
@@ -402,6 +407,15 @@ function startForm(id, prior) {
     const ai = $("#mode").value === "codex" || audit;
     const provider = data.providers.find((p) => p.id === picker.value);
     $("#providerBox").hidden = !ai;
+    const tune = ai && !!provider?.tunable;
+    $("#tuneBox").hidden = $("#model").disabled = $("#effort").disabled = !tune;
+    $("#models").innerHTML = (
+      provider?.id === "claude" ? ["fable", "opus", "sonnet", "haiku"] : []
+    )
+      .map((m) => `<option value="${m}">`)
+      .join("");
+    const slowRun = tune && ["xhigh", "max"].includes($("#effort").value);
+    $("#timeLimit").textContent = slowRun ? "30" : "15";
     picker.disabled = !ai || !data.providers.length;
     $("#runForm button[type=submit]").disabled = ai && !provider;
     $("#providerInfo").textContent = provider
@@ -412,7 +426,7 @@ function startForm(id, prior) {
         : "No supported CLI detected. Install a CLI or configure providers.json and restart AgentDesk. Local scans remain available.";
     $("#providerMethod").textContent = provider?.native
       ? (provider.id === "codex"
-          ? "Codex · high reasoning"
+          ? "Codex · " + ($("#effort").value || "high") + " reasoning"
           : "CLI default model") + " · up to 120 tool calls"
       : "CLI default model · up to 5 batches of reads and 6 requests per agent";
     const web = audit && !!provider?.research;
@@ -438,6 +452,7 @@ function startForm(id, prior) {
     $("#localHint").hidden = ai || deep;
   }
   mode();
+  $("#effort").onchange = mode;
   $("#mode").onchange = () => {
     if ($("#mode").value === "agent" && !id) {
       const boxes = [
@@ -465,6 +480,10 @@ function startForm(id, prior) {
         f.get("mode") === "agent" && f.has("web"),
         f.get("provider") || undefined,
         f.has("verify"),
+        {
+          model: (f.get("model") || "").trim() || undefined,
+          effort: f.get("effort") || undefined,
+        },
       );
     } catch (err) {
       toast(err.message);
@@ -480,8 +499,10 @@ async function launch(
   research = false,
   provider,
   verify = agents.length > 1,
+  tune = {},
 ) {
   const { id } = await post("start", {
+    ...tune,
     agents,
     verify,
     provider,
@@ -743,6 +764,8 @@ document.addEventListener("click", async (e) => {
           mode: "agent",
           scope: j.run.scope,
           provider: j.run.provider,
+          model: j.run.model,
+          effort: j.run.effort,
           brief: (
             "Investigate " +
             f.file +

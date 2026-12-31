@@ -322,23 +322,113 @@ const generic = [
   ["code", "Application", "code-xml"],
   ["tests", "Test suite", "flask-conical"],
 ];
-const platformLayout = (p) => p.layout === "platform";
+// A project may list its own sections in projects.json. They replace the
+// built-in layouts for that project.
+const custom = (p) => Array.isArray(p.sections) && p.sections.length > 0;
+const platformLayout = (p) => !custom(p) && p.layout === "platform";
 export const areas = (p) =>
-  (platformLayout(p) ? sections : generic).map(([id, name, icon]) => ({
-    id,
-    name,
-    icon,
-  }));
+  custom(p)
+    ? p.sections.map(({ id, name, icon }) => ({
+        id,
+        name: name || id,
+        icon: icon || "folder",
+      }))
+    : (platformLayout(p) ? sections : generic).map(([id, name, icon]) => ({
+        id,
+        name,
+        icon,
+      }));
+// A pattern covers the file or folder it names and everything inside it.
+// "*" stays inside one folder name and "**" crosses folders.
+const globs = new Map();
+function glob(pattern) {
+  let re = globs.get(pattern);
+  if (!re) {
+    const clean = pattern.replace(/^\.?\/+|\/+$/g, "");
+    const body = clean
+      .split(/(\*\*\/|\*\*|\*)/)
+      .map((part) =>
+        part === "**/"
+          ? "(?:.*/)?"
+          : part === "**"
+            ? ".*"
+            : part === "*"
+              ? "[^/]*"
+              : part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"),
+      )
+      .join("");
+    re = new RegExp("^" + body + "(?:/|$)");
+    globs.set(pattern, re);
+  }
+  return re;
+}
+// The first section whose paths match wins. A section without paths takes
+// every file the earlier ones left.
+const customArea = (p, f) =>
+  p.sections.find(
+    (s) => !s.paths?.length || s.paths.some((pattern) => glob(pattern).test(f)),
+  )?.id;
+export function checkSections(p) {
+  if (p.sections === undefined) return;
+  const fail = (why) => {
+    throw Error(`Invalid sections for project ${p.id}: ${why}`);
+  };
+  if (
+    !Array.isArray(p.sections) ||
+    !p.sections.length ||
+    p.sections.length > 20
+  )
+    fail("give 1 to 20 sections.");
+  const ids = new Set();
+  for (const s of p.sections) {
+    if (!s || typeof s.id !== "string" || !/^[a-z0-9_-]{1,32}$/.test(s.id))
+      fail("each id uses lowercase letters, digits, - or _.");
+    if (s.id === "all" || ids.has(s.id)) fail("ids are unique and not 'all'.");
+    ids.add(s.id);
+    if (s.name !== undefined && !/^[^<>&"']{1,40}$/.test(s.name))
+      fail(`the name of ${s.id} is 1 to 40 plain characters.`);
+    if (s.icon !== undefined && !/^[a-z0-9-]{1,40}$/.test(s.icon))
+      fail(`the icon of ${s.id} is an icon name.`);
+    if (
+      s.paths !== undefined &&
+      (!Array.isArray(s.paths) ||
+        s.paths.length > 50 ||
+        s.paths.some(
+          (x) =>
+            typeof x !== "string" ||
+            !x.trim() ||
+            x.length > 200 ||
+            x.includes("\\") ||
+            x.split("/").includes(".."),
+        ))
+    )
+      fail(`the paths of ${s.id} are relative, with forward slashes.`);
+  }
+}
 const skip =
-  /^(?:\.|node_modules$|vendor$|dist(?:-ssr)?$|build$|coverage$|storage$|cache$|logs?$|backups?$|secrets?$|tmp$|temp$|data$|uploads?$|reports?$|private$|target$|wp-(?:includes|admin)$)/i;
+  /^(?:\.|node_modules$|vendor$|dist(?:-ssr)?$|build$|coverage$|storage$|cache$|logs?$|backups?$|secrets?$|tmp$|temp$|data$|uploads?$|reports?$|private$|target$|wp-(?:includes|admin)$|__pycache__$|venv$|site-packages$|obj$|Pods$|DerivedData$)/i;
 export const js = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+// Other languages the AI audit can read. Local checks cover JS, TS and PHP.
+export const code =
+  /\.(?:py|rb|go|rs|java|kts?|swift|cs|c|h|cc|cpp|hpp|mm?|scala|dart|exs?|lua|sh|ps1|pl|astro|twig|erb|scss|sass|less|ya?ml|toml|graphql|proto)$/i;
+const manifest =
+  /(?:^|\/)(?:package\.json|composer\.json|requirements[\w.-]*\.txt|go\.mod|Gemfile|pom\.xml|build\.gradle(?:\.kts)?|Dockerfile)$/;
+// Files whose text an AI agent may request.
+export const readable = (f) =>
+  js.test(f) ||
+  code.test(f) ||
+  /\.(?:php|css|html|md|vue|svelte|sql)$/i.test(f) ||
+  manifest.test(f);
 export const testFile = (f) =>
-  /(^|\/)(__tests__|specs?|tests?|e2e)\/|[.-](test|spec)\./i.test(f);
+  /(^|\/)(__tests__|specs?|tests?|e2e)\/|[.-](test|spec)\.|(^|\/)test_[^/]*\.py$|_(test|spec)\.(?:go|py|rb|exs?|rs|dart)$/i.test(
+    f,
+  ) || /[a-z0-9]Tests?\.(?:java|kt|cs|swift)$/.test(f);
 const sensitive =
   /(?:^|\/)(?:\.env(?:\..*)?|[^/]*\.(?:key|pem|p12|pfx|p8)|id_rsa|credentials\.json)$/i;
 export const confidential = (f) =>
   sensitive.test(f) && !/\.(?:example|template|sample|dist)$/i.test(f);
 export function testArea(p, f) {
+  if (custom(p)) return customArea(p, f);
   if (!platformLayout(p))
     return /(?:web|client|frontend|ui)[\/.-]/i.test(f) ? "ui" : "code";
   if (/invoice|billing|payment|stripe|abonnement/i.test(f)) return "billing";
@@ -350,6 +440,7 @@ export function testArea(p, f) {
   return "core";
 }
 export function area(p, f) {
+  if (custom(p)) return customArea(p, f);
   if (
     platformLayout(p) &&
     f.startsWith("status/") &&
@@ -359,7 +450,7 @@ export function area(p, f) {
   if (platformLayout(p) && f.startsWith("docs/") && !f.endsWith(".md")) return;
   if (testFile(f)) return "tests";
   if (!platformLayout(p))
-    return /^(?:public|web|client|frontend|assets|resources)\/|\.(?:css|html|jsx|tsx|vue|svelte)$/i.test(
+    return /^(?:public|web|client|frontend|assets|resources)\/|\.(?:css|scss|sass|less|html|jsx|tsx|vue|svelte|astro|twig|erb)$/i.test(
       f,
     )
       ? "ui"
@@ -430,11 +521,9 @@ export function inventory(p, deep = false) {
     )
       return;
     if (
-      !js.test(name) &&
-      !/\.(?:css|svg|webp|png|jpg|jpeg|gif|avif|mp4|webm|php|html|sql|md|vue|svelte|woff2?)$/i.test(
-        name,
-      ) &&
-      !/^package(-lock)?\.json$/.test(name)
+      !readable(name) &&
+      !/\.(?:svg|webp|png|jpg|jpeg|gif|avif|mp4|webm|woff2?)$/i.test(name) &&
+      name !== "package-lock.json"
     )
       return;
     const section = area(p, f);

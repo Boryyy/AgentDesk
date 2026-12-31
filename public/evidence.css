@@ -166,6 +166,22 @@
 #runForm [hidden] {
   display: none !important;
 }
+#runForm .tune {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 132px;
+  gap: 0 10px;
+}
+#runForm .tune small {
+  grid-column: 1 / -1;
+  margin-top: 5px;
+}
+#runForm .tune input {
+  border: 1px solid #dfe5e7;
+  border-radius: 8px;
+  background: white;
+  width: 100%;
+  padding: 10px 12px;
+}
 #runForm .researchOpt {
   display: flex;
   align-items: center;

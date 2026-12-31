@@ -140,6 +140,8 @@ export const publicProviders = (list) =>
     name,
     native,
     research,
+    // These CLIs accept a model and an effort level per run.
+    tunable: id === "codex" || id === "claude",
   }));
 export function choose(list, id = "codex", research = false) {
   const p = list.find((p) => p.id === id);
