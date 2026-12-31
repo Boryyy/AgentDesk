@@ -53,15 +53,37 @@ const jobs = () => runs().flatMap((r) => r.jobs.map((j) => ({ ...j, run: r })));
 const enabled = () =>
   data.agents.filter((a) => !data.disabled.includes(a.id) && !fired(a.id));
 function findings(items) {
-  return items.flatMap((j) =>
-    (j.findings || []).map((f, i) => ({
-      ...f,
-      i,
-      j,
-      isNew: j.comparison?.added.includes(i),
-      done: data.resolved[j.id]?.includes(i) || false,
-    })),
-  );
+  return items.flatMap((j) => {
+    const run =
+      j.run || data.runs.find((r) => r.jobs.some((x) => x.id === j.id));
+    const checks = run?.verification?.items;
+    return (j.findings || []).map((f, i) => {
+      const v = checks?.[j.id + ":" + i];
+      return {
+        ...f,
+        i,
+        j,
+        v,
+        // The verifier refuted it, or another report already covers it.
+        hidden: !!v && (!v.lead || v.verdict === "refuted"),
+        isNew: j.comparison?.added.includes(i),
+        done: data.resolved[j.id]?.includes(i) || false,
+      };
+    });
+  });
+}
+function verdict(f) {
+  const v = f.v;
+  if (!v) return "";
+  return `<div class="verdictNote ${v.lead ? v.verdict : "duplicate"}"><b>${
+    v.lead
+      ? "Verifier: " +
+        v.verdict +
+        (v.copies
+          ? " · " + v.copies + " duplicate report" + (v.copies > 1 ? "s" : "")
+          : "")
+      : "Duplicate of “" + esc(v.ofTitle) + "” (" + v.verdict + ")"
+  }</b>${v.level && v.lead && v.level !== tier(f) ? " · rated " + v.level : ""} ${esc(v.reason)}${v.file ? ` <code>${esc(v.file)}:${v.line}</code>` : ""}</div>`;
 }
 function current() {
   const covered = new Set(),
@@ -87,7 +109,7 @@ function current() {
   return open;
 }
 function bot(a, small = false) {
-  return `<span class="bot ${a.color} ${small ? "mini" : ""}"><img src="/bot${data.agents.indexOf(a)}.svg" alt=""></span>`;
+  return `<span class="bot ${a.color} ${small ? "mini" : ""}"><img src="/bot${data.agents.indexOf(a) + (a.ai ? 2 : 0)}.svg" alt=""></span>`;
 }
 function toast(msg) {
   if (modal.open) {
@@ -259,7 +281,7 @@ function findingList(items, full = false) {
       (
         f,
       ) => `<div class="issue ${f.level}">${icon(f.level === "info" ? "info" : "triangle-alert", 17)}<div>${badge(f)}${f.isNew ? '<span class="badge completed">New</span>' : ""}<b>${esc(f.title)}</b>
-  <code>${esc(f.file)}${f.line ? ":" + f.line + (f.column ? ":" + f.column : "") : ""}</code><p>${esc(f.detail)}</p>${f.rule ? `<small>${esc(f.rule)} · ${esc(f.confidence)}</small><p><b>Next step</b> ${esc(f.next)}</p>` : ""}
+  <code>${esc(f.file)}${f.line ? ":" + f.line + (f.column ? ":" + f.column : "") : ""}</code><p>${esc(f.detail)}</p>${verdict(f)}${f.rule ? `<small>${esc(f.rule)} · ${esc(f.confidence)}</small><p><b>Next step</b> ${esc(f.next)}</p>` : ""}
   ${f.j.run.mode !== "agent" && f.line && enabled().some((a) => a.id === f.j.agent) ? button("auditFinding", "Verify with AI", "cpu", "more verifyFinding", `data-id="${f.j.id}" data-index="${f.i}"`) : ""}
   ${full ? button("details", scanLabel(f.j.run.mode) + " · " + getAgent(f.j.agent).name + " · " + area(f.j.run.scope) + " " + icon("arrow-up-right", 14), "", "more", `data-id="${f.j.id}"`) : ""}</div>
   ${button("resolve", f.done ? "Reopen" : "Reviewed", f.done ? "rotate-ccw" : "check", "miniBtn", `data-id="${f.j.id}" data-index="${f.i}" data-done="${!!f.done}"`)}</div>`,
@@ -334,6 +356,8 @@ function startForm(id, prior) {
       <div id="auditHint" class="proofMeta">
         <b id="providerMethod"></b>
         <p>Each specialist gets up to 15 minutes to request files and inspect numbered lines. Each citation must match a logged read. No project tests run.</p>
+        <label class="researchOpt"><input type="checkbox" name="verify" ${prior?.verify === false ? "" : "checked"}>Verify findings afterwards</label>
+        <small>A second pass re-reads each finding, tries to refute it and merges duplicates. Uses extra AI allowance.</small>
         <label class="researchOpt" id="researchBox"><input type="checkbox" id="webOpt" name="web" ${prior?.research ? "checked" : ""}>Allow public web research</label>
         <small id="webInfo">Search queries may leave the provider. Leave this off for private work.</small>
       </div>
@@ -341,7 +365,7 @@ function startForm(id, prior) {
     <div id="agentChoices"><label>Agents <small id="chosenCount"></small></label><div class="picker">${button("suggest", "Let manager select by file type", "briefcase-business", "more")}<small id="suggested"></small></div><div class="presets">${["All", ...groups(), "None"].map((g) => button("pickGroup", g, "", "miniBtn", attr(g))).join("")}</div><div class="choices">${data.agents
       .map((a) => {
         const on = enabled().includes(a);
-        return `<label>${bot(a, true)}${a.name}<input type="checkbox" name="agent" value="${a.id}" ${on ? (!id || id === a.id ? "checked" : "") : "disabled"}></label>`;
+        return `<label ${a.ai ? 'title="AI audit only"' : ""}>${bot(a, true)}${a.name}${a.ai ? " · AI" : ""}<input type="checkbox" name="agent" value="${a.id}" ${a.ai ? "data-ai" + (on ? "" : ' data-off="1"') : ""} ${on ? (!id || id === a.id ? "checked" : "") : "disabled"}></label>`;
       })
       .join("")}</div>
     </div>
@@ -369,8 +393,12 @@ function startForm(id, prior) {
     $("#suggested").textContent = "";
   };
   function mode() {
-    countChosen();
     const audit = $("#mode").value === "agent";
+    for (const box of document.querySelectorAll(".choices input[data-ai]")) {
+      box.disabled = !audit || box.dataset.off === "1";
+      if (!audit) box.checked = false;
+    }
+    countChosen();
     const ai = $("#mode").value === "codex" || audit;
     const provider = data.providers.find((p) => p.id === picker.value);
     $("#providerBox").hidden = !ai;
@@ -436,6 +464,7 @@ function startForm(id, prior) {
         f.get("brief"),
         f.get("mode") === "agent" && f.has("web"),
         f.get("provider") || undefined,
+        f.has("verify"),
       );
     } catch (err) {
       toast(err.message);
@@ -450,9 +479,11 @@ async function launch(
   brief = "",
   research = false,
   provider,
+  verify = agents.length > 1,
 ) {
   const { id } = await post("start", {
     agents,
+    verify,
     provider,
     research,
     project: project.id,
@@ -501,7 +532,7 @@ function pickProject() {
 function help() {
   show(
     "Using AgentDesk",
-    `<h3>Coordinate a review</h3><p>Pick a project and section. Deep scan checks PHP and JS/TS across files. Quick checks runs all enabled specialists. Use New run to select agents, choose an AI CLI or change scope. Ctrl + Enter opens New run.</p>
+    `<h3>Coordinate a review</h3><p>Pick a project and section. Deep scan checks PHP and JS/TS across files. Quick checks runs every enabled specialist that has a local check. Specialists marked AI work in AI audit only. Use New run to select agents, choose an AI CLI or change scope. Ctrl + Enter opens New run.</p>
   <h3>Manager and HR</h3><p>The manager summarizes each run and highlights warnings. HR tracks eligible reports across projects. You can rate an individual report or review HR decisions and rehire specialists. Disable automatic dismissal to make all staffing decisions yourself.</p>
   <h3>Control the queue</h3><p>Two agents can work at once. Pause queue holds pending work across projects. Open a row in Run history to stop work in progress. Disabling agents affects future runs.</p>
   <h3>Verify a scan</h3><p>Open Manager and select an assignment to see queue time, duration and method. View file log lists checked paths and size exclusions for new runs. Export log saves the run locally. Quick checks use focused rules. Deep scan uses PHPStan, TypeScript and ESLint. AI audit allows each selected specialist to inspect files independently. Local checks + AI sends fixed excerpts. Both use your signed-in account.</p>
@@ -667,6 +698,14 @@ document.addEventListener("click", async (e) => {
         agentFilter = id === "all" ? null : id;
         render();
         break;
+      case "verifyRun":
+        b.disabled = true;
+        await post("verify", { run: id });
+        break;
+      case "showAll":
+        showAll = !showAll;
+        render();
+        break;
       case "origin":
         originFilter = id;
         severity = "all";
@@ -721,7 +760,11 @@ document.addEventListener("click", async (e) => {
         break;
       case "quick":
         b.disabled = true;
-        await launch(enabled().map((a) => a.id));
+        await launch(
+          enabled()
+            .filter((a) => !a.ai)
+            .map((a) => a.id),
+        );
         break;
       case "new":
         startForm(id);

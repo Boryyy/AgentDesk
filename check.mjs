@@ -280,6 +280,9 @@ export function run({ project, scope, id, mode, brief }) {
     summary =
       checked +
       " files weighed on disk. Thresholds are 200 KiB for code, 512 KiB for assets and 4 MiB for video.";
+  } else if (agents.find((a) => a.id === id)?.ai) {
+    pool = [];
+    summary = "0 files checked. This specialist works in AI audit only.";
   } else {
     pool = selected.filter(
       (x) => js.test(x.f) && (id !== "tests" || testFile(x.f)),
@@ -391,7 +394,8 @@ export function run({ project, scope, id, mode, brief }) {
 export function plan({ project, scope }) {
   const { files, repo } = inventory(project);
   const team = [];
-  for (const { id } of agents) {
+  for (const { id, ai } of agents) {
+    if (ai) continue;
     const match = files.some(({ f, section, size }) => {
       if (
         scope !== "all" &&

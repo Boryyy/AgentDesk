@@ -91,7 +91,17 @@ const cases = {
   forms: ["app.tsx", "const page=<form><button>Send</button></form>;"],
   types: ["main.ts", "// @ts-ignore\nfoo()"],
 };
-for (const a of agents.slice(4))
+test("AI-only specialists stay out of local checks", () => {
+  const ai = agents.filter((a) => a.ai);
+  assert.equal(ai.length, 12);
+  assert.equal(new Set(agents.map((a) => a.id)).size, agents.length);
+  for (const a of ai) {
+    assert.ok(!cases[a.id]);
+    assert.ok(a.brief.length > 80);
+    assert.ok(a.group !== "Core");
+  }
+});
+for (const a of agents.slice(4).filter((a) => !a.ai))
   test(a.name + " runs a focused local check", () => {
     const [f, src] = cases[a.id],
       files = [{ f, size: src.length }];

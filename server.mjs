@@ -6,7 +6,13 @@ import { verify, comparison } from "./evidence.mjs";
 import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { dataDir, discover, choose, publicProviders } from "./providers.mjs";
-import { areas, agents } from "./catalog.mjs";
+import { areas, agents, git } from "./catalog.mjs";
+// Lets a later verification say whether the code moved on after the audit.
+function commitOf(root) {
+  try {
+    return git(root, "rev-parse", "--short", "HEAD").trim();
+  } catch {}
+}
 import { review } from "./review.mjs";
 
 import {
@@ -89,11 +95,77 @@ function queue() {
       live.set(job.id, ctrl);
       execute(run, job, ctrl.signal).finally(() => {
         live.delete(job.id);
+        if (run.verify && !run.verification && !run.jobs.some(active))
+          startVerify(run);
         save();
         queue();
       });
     }
   }
+}
+// Second pass over an AI audit: a fresh session re-reads each finding's code,
+// tries to refute it and merges reports that share a root cause.
+const verifying = new Map();
+function startVerify(run) {
+  const findings = run.jobs.flatMap((j) =>
+    j.status === "completed"
+      ? (j.findings || []).map((f, i) => ({
+          key: j.id + ":" + i,
+          agent: j.agent,
+          file: f.file,
+          line: f.line,
+          level: f.level,
+          title: f.title,
+          detail: f.detail,
+        }))
+      : [],
+  );
+  if (!findings.length) return false;
+  const ctrl = new AbortController();
+  verifying.set(run.id, ctrl);
+  const v = (run.verification = {
+    status: "running",
+    started: now(),
+    total: findings.length,
+    commit: commitOf(run.root),
+  });
+  new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("./verify.mjs", import.meta.url), {
+      workerData: {
+        mode: "verify",
+        project: projects.find((p) => p.id === run.project),
+        scope: run.scope,
+        provider: choose(providers, run.provider, false),
+        findings,
+      },
+    });
+    const stop = () => worker.postMessage("cancel");
+    ctrl.signal.addEventListener("abort", stop, { once: true });
+    const timer = setTimeout(stop, 3600000);
+    worker.once("error", reject);
+    worker.on("message", (msg) => {
+      if (msg.progress) {
+        v.progress = msg.progress;
+        revision++;
+      } else resolve(msg.result);
+    });
+    worker.once("exit", () => {
+      clearTimeout(timer);
+      reject(Error("Verification interrupted or timed out."));
+    });
+  })
+    .then((result) => Object.assign(v, result, { status: "completed" }))
+    .catch((e) => {
+      v.status = ctrl.signal.aborted ? "cancelled" : "failed";
+      v.error = String(e.message).slice(0, 400);
+    })
+    .finally(() => {
+      v.ended = now();
+      delete v.progress;
+      verifying.delete(run.id);
+      save();
+    });
+  return true;
 }
 async function execute(run, job, signal) {
   job.started = now();
@@ -244,7 +316,14 @@ async function action(url, b) {
         b.agents.length &&
         b.agents.length <= agents.length,
     );
-    const ids = [...new Set(b.agents)];
+    let ids = [...new Set(b.agents)];
+    if (b.mode !== "agent") {
+      ids = ids.filter((id) => !agents.find((a) => a.id === id)?.ai);
+      requireInput(
+        ids.length,
+        "Those specialists have no local check. Use AI audit.",
+      );
+    }
     if (b.mode === "agent")
       requireInput(
         !state.runs.some((r) => r.mode === "agent" && r.jobs.some(active)),
@@ -288,6 +367,8 @@ async function action(url, b) {
       brief: ["agent", "codex"].includes(b.mode) ? b.brief : "",
       research: b.mode === "agent" && b.research === true,
       mode: b.mode,
+      verify: b.mode === "agent" && b.verify !== false,
+      commit: commitOf(p.root),
       jobs: ids.map((agent) => ({ agent, id: randomUUID(), status: "queued" })),
     };
     state.runs.unshift(run);
@@ -338,12 +419,29 @@ async function action(url, b) {
   } else if (url === "/api/stop") {
     const run = state.runs.find((r) => r.id === b.run);
     requireInput(run);
+    if (!b.job) {
+      run.verify = false;
+      verifying.get(run.id)?.abort();
+    }
     for (const j of run.jobs)
       if (active(j) && (!b.job || j.id === b.job)) {
         j.status = "cancelled";
         j.ended = now();
         live.get(j.id)?.abort();
       }
+  } else if (url === "/api/verify") {
+    const run = state.runs.find((r) => r.id === b.run);
+    requireInput(
+      run?.mode === "agent" && fs.existsSync(run.root),
+      "Choose an AI audit.",
+    );
+    requireInput(
+      !run.jobs.some(active) && !verifying.has(run.id),
+      "This run is still working.",
+    );
+    requireInput(verifying.size < 1, "Another verification is running.");
+    delete run.verification;
+    requireInput(startVerify(run), "This run has no findings to verify.");
   } else if (url === "/api/resolve") {
     const j = state.runs.flatMap((r) => r.jobs).find((j) => j.id === b.job);
     requireInput(
@@ -466,13 +564,18 @@ server.listen(port, "127.0.0.1", () => {
   fs.mkdirSync(auditDir, { recursive: true });
   if (fs.existsSync(database))
     Object.assign(state, JSON.parse(fs.readFileSync(database, "utf8")));
-  for (const r of state.runs)
+  for (const r of state.runs) {
+    if (r.verification?.status === "running") {
+      r.verification.status = "failed";
+      r.verification.error = "Service restarted. Verify the run again.";
+    }
     for (const j of r.jobs)
       if (active(j)) {
         j.status = "failed";
         j.ended = now();
         j.error = "Service restarted. Start a new run to retry.";
       }
+  }
   save();
   console.log(origin);
 });

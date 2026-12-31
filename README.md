@@ -1,6 +1,6 @@
 # AgentDesk
 
-AgentDesk is a local review panel for software projects. Choose a checkout, a section and one or more of 20 specialists. The manager tracks work, priorities and evidence. The HR panel tracks feedback, disables assignments and lets you rehire specialists. Use the dashboard or run commands from a terminal such as T3.
+AgentDesk is a local review panel for software projects. Choose a checkout, a section and one or more of 32 specialists. Twenty have local checks. Twelve cover business logic, data and product behavior and run in AI audit mode only. The manager tracks work, priorities and evidence. The HR panel tracks feedback, disables assignments and lets you rehire specialists. Use the dashboard or run commands from a terminal such as T3.
 
 ## Get started
 
@@ -96,6 +96,12 @@ The audit command defaults to Bug Hunter if you omit the agent list. Specify `al
 ## Verify the work
 
 Manager shows elapsed time, checked files, skipped work and findings for each run. Open a job and choose **View file log**. For AI audits, only files opened with numbered reads count toward coverage. A valid citation establishes that the reported lines were supplied to the CLI. It cannot prove understanding or real-world impact. The log shows unread files separately. Source file sizes are inventory sizes.
+
+### Verification pass
+
+When an AI audit finishes, a verifier re-checks its findings in fresh sessions. For each report it reads the cited code again, looks for a guard, constraint or retry that would prevent the failure, and returns one verdict: confirmed, refuted or uncertain. It also links reports that share a root cause, so several specialists describing one defect count once. A verdict that cites a line the verifier never opened is lowered to uncertain. Refuted and duplicate reports are hidden from the totals and stay visible in each assignment.
+
+Confirmed means a second reader followed the code path. It is not a reproduction, so write a test before treating a finding as proven. Turn the pass off with the **Verify findings afterwards** box, or run it on an earlier audit with `node control.mjs verify RUN_ID`. `node control.mjs verdicts RUN_ID confirmed` prints the result. Verification uses extra AI allowance, roughly one session per twelve findings.
 
 Two assignments can run at once. One AI audit and one deep scan may be active or queued at a time. Empty scopes are skipped. HR counts a completed report with checked work as a pass unless marked **Needs rework**. Three consecutive strikes can trigger automatic dismissal. Review the scoring rules in HR and disable this policy if preferred. Manager and HR use local rules.
 

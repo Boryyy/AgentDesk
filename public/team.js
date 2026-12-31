@@ -1,6 +1,51 @@
 const tiers = ["critical", "high", "medium", "low", "info"];
 let severity = "all",
-  originFilter = "all";
+  originFilter = "all",
+  showAll = false;
+function verification(r) {
+  if (r.mode !== "agent" || r.jobs.some(busy)) return "";
+  const v = r.verification,
+    again = (label) =>
+      button("verifyRun", label, "check-check", "btn", attr(r.id));
+  const head = (text, action = "") =>
+    `<div class="sectiontitle"><h2>Verification</h2><small>${text}</small></div>${action}`;
+  if (!v)
+    return r.jobs.some((j) => j.findings?.length)
+      ? head("Not run") +
+          `<div class="panel summary"><p>These findings have not had a second pass. The verifier re-reads the code behind each one, tries to refute it and merges duplicates.</p>${again("Verify findings")}</div>`
+      : "";
+  if (v.status === "running")
+    return (
+      head("Running") +
+      `<div class="panel summary"><p>${icon("loader-circle", 14)} The verifier is re-reading the code behind ${v.total} findings${v.progress ? " · session " + Math.min(v.progress.done + 1, v.progress.total) + " of " + v.progress.total : ""}.</p></div>`
+    );
+  if (v.status !== "completed")
+    return (
+      head(v.status) +
+      `<div class="panel summary"><p class="notice">${esc(v.error || "Verification stopped.")}</p>${again("Verify again")}</div>`
+    );
+  const c = v.counts;
+  return (
+    head(
+      v.total +
+        " reports → " +
+        c.groups +
+        " distinct · " +
+        duration(Date.parse(v.ended) - Date.parse(v.started)),
+    ) +
+    summaryTiles([
+      ["Confirmed", c.confirmed],
+      ["Refuted", c.refuted],
+      ["Uncertain", c.uncertain],
+      ["Duplicates merged", c.duplicates],
+    ]) +
+    `<div class="panel summary">${
+      v.commit && r.commit !== v.commit
+        ? `<p class="notice">${r.commit ? "The code moved from " + esc(r.commit) + " to " + esc(v.commit) + " after this audit" : "This audit predates commit tracking and was verified against " + esc(v.commit)}. Refuted can mean the defect has since been fixed.</p>`
+        : ""
+    }<p>${v.sessions} verifier session${v.sessions === 1 ? "" : "s"} made ${v.calls} tool calls and read ${v.lines.toLocaleString("en")} lines. ${c.unverified ? c.unverified + " could not be checked. " : ""}${v.failed ? v.failed + " session" + (v.failed === 1 ? "" : "s") + " failed. " : ""}Refuted and duplicate reports are hidden from the counts below. Open an assignment to see every report with its verdict. Confirmed means the code path was re-read, not that a test reproduced it.</p>${c.unverified ? again("Verify again") : ""}</div>`
+  );
+}
 const tier = (f) => ({ error: "high", warning: "medium" })[f.level] || f.level;
 const sortSeverity = (a, b) => tiers.indexOf(tier(a)) - tiers.indexOf(tier(b));
 const scanLabel = (mode) =>
@@ -31,7 +76,7 @@ const engineName = (j) =>
       ? "TypeScript + ESLint"
       : "TypeScript";
 function scanStrip(items, runId = "") {
-  const open = findings(items).filter((f) => !f.done);
+  const open = findings(items).filter((f) => !f.done && !f.hidden);
   return `<div class="severityStrip">${tiers
     .map((t) => {
       const n = open.filter((f) => tier(f) === t).length;
@@ -47,13 +92,15 @@ function deepOverview() {
  ${scanStrip(r.jobs, r.id)}</section>`;
 }
 function filtersFor(all) {
-  const scoped = all.filter(
+  const origin = all.filter(
     (f) =>
       originFilter === "all" ||
       (originFilter === "quick"
         ? ["local", "codex"].includes(f.j.run.mode)
         : originFilter === f.j.run.mode),
   );
+  const tucked = origin.filter((f) => f.hidden).length;
+  const scoped = origin.filter((f) => showAll || !f.hidden);
   const selected = scoped.filter(
     (f) =>
       severity === "all" ||
@@ -76,7 +123,7 @@ function filtersFor(all) {
       ),
     )
     .join("")}
- ${button("severity", "Critical + high", "", "chip " + (severity === "priority" ? "chosen" : ""), attr("priority"))}</div>
+ ${button("severity", "Critical + high", "", "chip " + (severity === "priority" ? "chosen" : ""), attr("priority"))}${tucked ? button("showAll", (showAll ? "Hide " : "Show ") + tucked + " refuted or duplicate", "", "chip " + (showAll ? "chosen" : "")) : ""}</div>
  <div class="severityStrip">${tiers.map((t) => `<button class="${t} ${severity === t ? "selected" : ""}" data-act="severity" data-id="${t}"><small><i></i>${t}</small><b>${scoped.filter((f) => tier(f) === t && (filter === "all" || (filter === "reviewed") === f.done)).length}</b></button>`).join("")}</div>
  <div class="filters">${["open", "reviewed", "all"].map((id) => button("filter", id + " " + selected.filter((f) => id === "all" || (id === "reviewed") === f.done).length, "", "chip " + (filter === id ? "chosen" : ""), attr(id))).join("")}${severity !== "all" ? button("severity", "Clear severity", "x", "more", attr("all")) : ""}</div>
  ${findingList(
@@ -142,7 +189,7 @@ function duration(ms) {
   return Math.floor(ms / 60000) + "m " + Math.floor((ms % 60000) / 1000) + "s";
 }
 function priority(items) {
-  const list = findings(items).filter((f) => !f.done);
+  const list = findings(items).filter((f) => !f.done && !f.hidden);
   const grouped = new Map();
   for (const f of list) {
     const key = [tier(f), f.j.agent, f.title].join("|");
@@ -176,7 +223,8 @@ function reportText(r) {
         f.file +
         (f.line ? ":" + f.line : "") +
         " — " +
-        f.detail,
+        f.detail +
+        (f.v ? " — Verifier: " + f.v.verdict + ". " + f.v.reason : ""),
     ),
     ...r.jobs
       .filter((j) => j.review)
@@ -225,6 +273,7 @@ function manager() {
  ])}
  ${runLogSummary(r)}
  ${r.mode === "agent" ? auditSummary(r) : ""}
+ ${verification(r)}
  <div class="sectiontitle"><h2>Manager’s report</h2><small>${runLabel(r)}</small></div>
  ${scanStrip(work, r.id)}
  <div class="panel summary">

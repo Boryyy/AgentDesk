@@ -65,12 +65,27 @@ function promptFor(task, total) {
       ),
   ].join("\n");
 }
-async function codex(task, session, readerState, signal, notify) {
+// One tool-using session with the chosen CLI, for a specialist or the verifier.
+export function askAI(task, prompt, format, session, reads, signal, notify) {
+  const provider = task.provider ?? { id: "codex" };
+  return provider.id === "codex"
+    ? codex(task, session, reads, signal, notify, prompt, format)
+    : cliAudit(provider, prompt, format, session.url, reads, signal);
+}
+async function codex(
+  task,
+  session,
+  readerState,
+  signal,
+  notify,
+  prompt = promptFor(task, task.total),
+  format = schema,
+) {
   const env = codexEnv();
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "agentdesk-review-"));
   const schemaFile = path.join(folder, "report.json");
   try {
-    fs.writeFileSync(schemaFile, JSON.stringify(schema));
+    fs.writeFileSync(schemaFile, JSON.stringify(format));
     const provider = task.provider ?? choose(discover());
     const cli = provider.bin;
     const args = [
@@ -141,7 +156,7 @@ async function codex(task, session, readerState, signal, notify) {
       );
       child.once("close", resolve);
     });
-    child.stdin.end(promptFor(task, task.total));
+    child.stdin.end(prompt);
     const code = await finished;
     if (code !== 0 || !answer || !usage) {
       const why = /quota|usage limit|rate limit/i.test(diagnostic)

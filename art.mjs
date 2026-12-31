@@ -1,6 +1,7 @@
 import fs from "node:fs";
+import { agents } from "./catalog.mjs";
 const icons =
-  "briefcase-business users-round badge-check user-minus user-plus thumbs-up thumbs-down clipboard-check gauge accessibility palette languages database package rocket image braces layout-dashboard bot history scan-search list-checks settings-2 circle-help panels-top-left smartphone credit-card server activity globe flask-conical chevron-down chevron-right chevrons-up-down shield-check circle-check check circle-alert triangle-alert info play pause plus x ellipsis refresh-cw panel-left arrow-right arrow-up-right arrow-left bug zap clock-3 square square-check check-check copy rotate-ccw search folder folder-open cpu layers-3 network wifi settings sliders-horizontal git-branch code-xml command circle-dot octagon-x file-code-2 files menu sun sunrise monitor dot clipboard-list circle-pause circle-play lock-keyhole book-open download eye power toggle-right terminal square-terminal inbox list-filter list restart loader loader-circle radar pause-circle list-check folder-git-2 calendar-days calendar laptop laptop-minimal wrench boxes".split(
+  "banknote shuffle workflow link timer bell plug user-check mouse-pointer-click briefcase-business users-round badge-check user-minus user-plus thumbs-up thumbs-down clipboard-check gauge accessibility palette languages database package rocket image braces layout-dashboard bot history scan-search list-checks settings-2 circle-help panels-top-left smartphone credit-card server activity globe flask-conical chevron-down chevron-right chevrons-up-down shield-check circle-check check circle-alert triangle-alert info play pause plus x ellipsis refresh-cw panel-left arrow-right arrow-up-right arrow-left bug zap clock-3 square square-check check-check copy rotate-ccw search folder folder-open cpu layers-3 network wifi settings sliders-horizontal git-branch code-xml command circle-dot octagon-x file-code-2 files menu sun sunrise monitor dot clipboard-list circle-pause circle-play lock-keyhole book-open download eye power toggle-right terminal square-terminal inbox list-filter list restart loader loader-circle radar pause-circle list-check folder-git-2 calendar-days calendar laptop laptop-minimal wrench boxes".split(
     " ",
   );
 const sprite = fs.readFileSync("node_modules/lucide-static/sprite.svg", "utf8");
@@ -102,15 +103,25 @@ const crests = [
   ["  B    B    B  ", "  BB  BBB  BB  ", "  BBBBBBBBBBB  "],
   ["     LLLLL     ", "    BBBBBBB    ", "    DDDDDDD    "],
 ];
-for (let i = 4; i < 22; i++) {
+// Faces 20 and 21 are the manager and HR. AI-only specialists follow from 22
+// and reuse a crest with the eye pair its first two owners do not have.
+for (let i = 4; i < agents.length + 2; i++) {
+  const extra = i - 22,
+    lead = i === 20 || i === 21;
+  const crest =
+    extra >= 0
+      ? Math.floor(extra / 2) % 8
+      : lead
+        ? i - 12
+        : Math.floor((i - 4) / 2);
   const eyes = [
     "DBWDDWWWWWDDWBD",
     "DBWDDWDDDWDDWBD",
     "DBDLLDDDDDLLDBD",
     "DBWDWWWDWWWDWBD",
-  ][i % 4];
+  ][extra >= 0 ? (crest % 2 ? 0 : 2) + (extra % 2) : i % 4];
   faces.push([
-    ...crests[i >= 20 ? i - 12 : Math.floor((i - 4) / 2)],
+    ...crests[crest],
     "   DDDDDDDDD   ",
     "  DBBLLLLLBBD  ",
     " DBBBBBBBBBBBD ",
@@ -120,15 +131,15 @@ for (let i = 4; i < 22; i++) {
     " DBWWWWWWWWWBD ",
     "  DBBBBBBBBBD  ",
     "   DDDDDDDDD   ",
-    i >= 20 ? "  DBBWWDWWBBD  " : "  DBBLBBBLBBD  ",
-    i >= 20 ? "  DDBBDWDBBDD  " : "  DD BBBBB DD  ",
+    lead ? "  DBBWWDWWBBD  " : "  DBBLBBBLBBD  ",
+    lead ? "  DDBBDWDBBDD  " : "  DD BBBBB DD  ",
     "    DD   DD    ",
   ]);
 }
 for (let k = 0; k < faces.length; k++) {
   let svg =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 15 15" shape-rendering="crispEdges">';
-  const [D, B, L] = palettes[paletteOrder[k]];
+  const [D, B, L] = palettes[paletteOrder[k] ?? (k - 22) % 4];
   faces[k].forEach((row, y) =>
     [...row].forEach((c, x) => {
       if (c !== " ")

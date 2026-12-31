@@ -686,4 +686,41 @@
     line-height: 1.6;
   }
 }
-.issue b,.priority b,.issue p,.priority small{overflow-wrap:anywhere;min-width:0}.priority span.severity{margin-left:0} .hero .row .btn:disabled{cursor:not-allowed}
+.issue b,
+.priority b,
+.issue p,
+.priority small {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.priority span.severity {
+  margin-left: 0;
+}
+.hero .row .btn:disabled {
+  cursor: not-allowed;
+}
+.verdictNote {
+  margin: 8px 0;
+  padding: 9px 12px;
+  border-left: 3px solid #b9c3ca;
+  border-radius: 0 8px 8px 0;
+  background: #f4f7f8;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.verdictNote b {
+  text-transform: capitalize;
+}
+.verdictNote.confirmed {
+  border-left-color: #c2410c;
+  background: #fff5ee;
+}
+.verdictNote.refuted {
+  border-left-color: #16856f;
+  background: #eefaf6;
+}
+.verdictNote.uncertain {
+  border-left-color: #b7791f;
+  background: #fdf8ea;
+}

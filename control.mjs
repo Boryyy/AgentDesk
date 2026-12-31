@@ -102,6 +102,16 @@ else if (cmd === "team" || cmd === "hr") {
             ")",
         )
         .join(", "),
+      r.verification
+        ? "| verification " +
+            r.verification.status +
+            (r.verification.progress
+              ? " " +
+                r.verification.progress.done +
+                "/" +
+                r.verification.progress.total
+              : "")
+        : "",
     );
 } else if (cmd === "list") {
   for (const p of state.projects)
@@ -150,6 +160,7 @@ else if (cmd === "team" || cmd === "hr") {
     agents:
       agent === "all"
         ? state.agents
+            .filter((a) => !a.ai)
             .map((a) => a.id)
             .filter(
               (id) =>
@@ -160,6 +171,29 @@ else if (cmd === "team" || cmd === "hr") {
     mode: cmd === "review" ? "codex" : "local",
     brief: focus.join(" "),
   });
+} else if (cmd === "verify") {
+  await send("verify", {
+    run: (state.runs.find((r) => r.id === project) ?? state.runs[0])?.id,
+  });
+} else if (cmd === "verdicts") {
+  const r = state.runs.find((x) => x.id === project) ?? state.runs[0];
+  const v = r?.verification;
+  if (!v) throw Error("This run has not been verified.");
+  console.log(v.status, v.progress ?? "", v.counts ?? "", v.error ?? "");
+  for (const j of r.jobs)
+    for (const [i, f] of (j.findings || []).entries()) {
+      const x = v.items?.[j.id + ":" + i];
+      if (x?.lead && (scope === "all" || scope === x.verdict))
+        console.log(
+          "[" + x.verdict + " · " + (x.level || f.level) + "]",
+          f.file + ":" + f.line,
+          "|",
+          f.title,
+          x.copies ? "(+" + x.copies + " duplicates)" : "",
+          "\n    ",
+          x.reason,
+        );
+    }
 } else if (cmd === "stop") await send("stop", { run: project });
 else if (cmd === "pause" || cmd === "resume")
   await send("pause", { paused: cmd === "pause" });
@@ -173,5 +207,5 @@ else if (cmd === "report")
   );
 else
   throw Error(
-    "Use providers, team, hr, fire, rehire, rate, policy, status, evidence, list, run, deep, review, audit, research, stop, pause, resume or report.",
+    "Use providers, team, hr, fire, rehire, rate, policy, status, evidence, list, run, deep, review, audit, research, verify, verdicts, stop, pause, resume or report.",
   );
