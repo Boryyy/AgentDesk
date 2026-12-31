@@ -1,0 +1,24 @@
+{
+  "name": "agentdesk",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "eslint": "10.17.0",
+    "lucide-static": "0.468.0",
+    "parse5": "8.1.1",
+    "php-parser": "3.7.0",
+    "postcss": "8.5.35",
+    "typescript": "5.9.3"
+  },
+  "devDependencies": {
+    "prettier": "3.5.3"
+  }
+}

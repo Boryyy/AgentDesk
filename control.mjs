@@ -1,0 +1,177 @@
+const base = "http://127.0.0.1:4747/api/";
+const argv = process.argv.slice(2);
+const flag = argv.findIndex(
+  (x) => x === "--provider" || x.startsWith("--provider="),
+);
+let provider;
+if (flag >= 0) {
+  const opt = argv.splice(flag, 1)[0];
+  provider = opt === "--provider" ? argv.splice(flag, 1)[0] : opt.slice(11);
+  if (!provider || !["audit", "research", "review"].includes(argv[0]))
+    throw Error("Use --provider ID with audit, research or review.");
+}
+const [cmd = "status", project, scope = "all", agent = "all", ...focus] = argv;
+const state = await fetch(base + "state").then((r) => r.json());
+async function send(action, body) {
+  const res = await fetch(base + action, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-agentdesk": state.token },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error);
+  console.log(data);
+}
+if (cmd === "providers") console.table(state.providers);
+else if (cmd === "team" || cmd === "hr") {
+  console.table(
+    state.team.map((t) => ({
+      agent: t.agent,
+      status: t.status,
+      completed: t.completed,
+      passed: t.good + "/" + t.sample,
+      strikes: t.streak,
+      blocked: t.blocked,
+    })),
+  );
+  console.log(
+    "Auto-dismissal",
+    state.autoFire ? "on" : "off",
+    "after",
+    state.threshold,
+    "consecutive strikes",
+  );
+  if (cmd === "hr") console.table(state.decisions.slice(0, 20));
+} else if (["fire", "rehire"].includes(cmd)) {
+  await send("employment", {
+    agent: project,
+    action: cmd,
+    reason: process.argv.slice(4).join(" "),
+  });
+} else if (cmd === "policy") {
+  if (!["on", "off"].includes(project))
+    throw Error("Use policy on or policy off.");
+  await send("policy", { enabled: project === "on" });
+} else if (cmd === "rate") {
+  await send("feedback", { job: project, rating: scope });
+} else if (cmd === "evidence") {
+  const r = process.argv[3]
+    ? state.runs.find((x) => x.id === project)
+    : state.runs[0];
+  if (!r) throw Error("Run not found.");
+  const jobs =
+    scope === "all" ? r.jobs : r.jobs.filter((j) => j.agent === scope);
+  if (!jobs.length) throw Error("No such agent in this run.");
+  if (scope === "all") {
+    console.table(
+      jobs.map((j) => ({
+        agent: j.agent,
+        status: j.status === "completed" && !j.checked ? "skipped" : j.status,
+        checked: j.checked,
+        method: j.evidence?.engine,
+        omitted: j.evidence?.omitted,
+        ms:
+          j.ended && j.started
+            ? Date.parse(j.ended) - Date.parse(j.started)
+            : undefined,
+        findings: j.findings?.length,
+      })),
+    );
+  } else {
+    const res = await fetch(base + "evidence/" + jobs[0].id);
+    const body = await res.json();
+    if (!res.ok) throw Error(body.error);
+    console.log(JSON.stringify(body, null, 2));
+  }
+} else if (cmd === "status") {
+  console.log(state.paused ? "Queue paused" : "Queue open", state.disabled);
+  for (const r of state.runs.slice(0, 10))
+    console.log(
+      r.id,
+      state.projects.find((p) => p.id === r.project)?.name,
+      r.scope,
+      r.providerName || r.mode,
+      r.jobs
+        .map(
+          (j) =>
+            j.agent +
+            ": " +
+            j.status +
+            " (" +
+            (j.findings?.length ?? "-") +
+            ")",
+        )
+        .join(", "),
+    );
+} else if (cmd === "list") {
+  for (const p of state.projects)
+    console.log(p.id, p.name, p.areas.map((a) => a.id).join(" "));
+  console.log("Agents:", state.agents.map((a) => a.id).join(" "));
+} else if (cmd === "deep") {
+  await send("start", {
+    project: state.projects.find((p) => p.name === project || p.id === project)
+      ?.id,
+    scope,
+    mode: "deep",
+    brief: "",
+    agents: ["bugs", "types"].filter(
+      (id) => !state.disabled.includes(id) && !state.employment[id]?.firedAt,
+    ),
+  });
+} else if (cmd === "audit" || cmd === "research") {
+  const p = state.projects.find((p) => p.id === project || p.name === project);
+  if (!p) throw Error("Unknown project.");
+  const ids =
+    argv[3] === undefined
+      ? ["bugs"]
+      : agent === "all"
+        ? state.agents
+            .filter(
+              (a) =>
+                !state.disabled.includes(a.id) &&
+                !state.employment[a.id]?.firedAt,
+            )
+            .map((a) => a.id)
+        : agent.split(",");
+  await send("start", {
+    project: p.id,
+    scope,
+    agents: ids,
+    mode: "agent",
+    provider,
+    research: cmd === "research",
+    brief: focus.join(" "),
+  });
+} else if (cmd === "run" || cmd === "review") {
+  await send("start", {
+    project: state.projects.find((p) => p.name === project || p.id === project)
+      ?.id,
+    scope,
+    agents:
+      agent === "all"
+        ? state.agents
+            .map((a) => a.id)
+            .filter(
+              (id) =>
+                !state.disabled.includes(id) && !state.employment[id]?.firedAt,
+            )
+        : agent.split(","),
+    provider,
+    mode: cmd === "review" ? "codex" : "local",
+    brief: focus.join(" "),
+  });
+} else if (cmd === "stop") await send("stop", { run: project });
+else if (cmd === "pause" || cmd === "resume")
+  await send("pause", { paused: cmd === "pause" });
+else if (cmd === "report")
+  console.log(
+    JSON.stringify(
+      state.runs.find((r) => r.id === project) ?? state.runs[0],
+      null,
+      2,
+    ),
+  );
+else
+  throw Error(
+    "Use providers, team, hr, fire, rehire, rate, policy, status, evidence, list, run, deep, review, audit, research, stop, pause, resume or report.",
+  );

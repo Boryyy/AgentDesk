@@ -1,0 +1,268 @@
+.runEvidence,
+.proofMeta {
+  border: 1px solid var(--line);
+  background: #fff;
+  padding: 16px 19px;
+  border-radius: 14px;
+  margin: 14px 0;
+  color: #22353b;
+  font-size: 13px;
+}
+.proofMeta {
+  background: #f7fafb;
+  padding: 14px;
+}
+.proofTop,
+.proofFoot,
+.proofTop > div,
+.proofTop b,
+.proofStats,
+.codes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.proofTop,
+.proofFoot {
+  justify-content: space-between;
+}
+.proofTop span,
+.proofFoot,
+.runTime,
+.rowLabels {
+  color: var(--muted);
+  font-weight: 450;
+  font-size: 12px;
+}
+.proofTop b {
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.rail {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0;
+}
+.rail button {
+  height: 12px;
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: 4px;
+  background: #e2e8ee;
+  padding: 0;
+  border: 0;
+}
+.rail .completed {
+  background: #1a9281;
+}
+.rail .skip {
+  background: repeating-linear-gradient(
+    -45deg,
+    #ced8dc,
+    #ced8dc 3px,
+    #edf2f4 3px,
+    #edf2f4 6px
+  );
+}
+.rail .failed {
+  background: #c5414d;
+}
+.rail .running,
+.rail .reviewing {
+  background: #df9827;
+}
+.rail button:hover,
+.rail button:focus-visible {
+  outline: 2px solid #235464;
+  outline-offset: 1px;
+}
+.proofStats,
+.codes {
+  margin: 12px 0;
+  gap: 6px;
+}
+.proofStats span,
+.codes span {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #e6f3f0;
+  color: #135f57;
+  font-size: 12px;
+}
+.codes span {
+  font-family: Consolas, monospace;
+  background: #ebeff3;
+  color: #415565;
+  overflow-wrap: anywhere;
+}
+.proofMeta details,
+.delta {
+  margin-top: 10px;
+}
+.delta {
+  color: #106858;
+}
+.runTime {
+  display: block;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: normal;
+}
+.rowLabels {
+  background: #f8fafb;
+  padding-block: 10px;
+}
+#fileQuery {
+  width: 100%;
+  margin: 14px 0;
+  padding: 11px 12px;
+  border: 1px solid #c8d6dc;
+  border-radius: 8px;
+}
+#fileRows {
+  overflow: auto;
+  max-height: 48vh;
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.fileRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding: 9px 0;
+  gap: 10px;
+}
+.fileRow code {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  font-size: 12px;
+}
+.fileRow small {
+  flex-shrink: 0;
+  font-size: 11px;
+}
+@media (max-width: 615px) {
+  .rowLabels {
+    display: none;
+  }
+  .fileRow {
+    display: grid;
+    gap: 5px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .runEvidence {
+    padding: 12px;
+  }
+  .rail {
+    gap: 2px;
+  }
+  .proofMeta {
+    padding: 11px;
+  }
+}
+
+#runForm [hidden] {
+  display: none !important;
+}
+#runForm .researchOpt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 5px;
+}
+#webOpt {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--teal);
+}
+.aiSummary,
+.aiProgress,
+.auditHistory {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.aiProgress p,
+.auditHistory p {
+  margin: 6px 0;
+}
+.liveAgent {
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+  flex-wrap: wrap;
+  text-align: left;
+  width: 100%;
+  padding: 14px 16px;
+  background: #f1fbf8;
+  border: 1px solid #cae6df;
+  border-radius: 12px;
+  margin: 8px 0;
+}
+.liveAgent:hover {
+  border-color: #008b7c;
+}
+.aiProgress {
+  min-width: 0;
+}
+.auditHistory {
+  margin: 14px 0;
+  max-height: 200px;
+  overflow: auto;
+}
+.hero .row {
+  flex-wrap: wrap;
+}
+.fileRow small {
+  max-width: 52%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 615px) {
+  .fileRow small {
+    max-width: 100%;
+  }
+  .hero .row {
+    row-gap: 6px;
+  }
+  .liveAgent {
+    gap: 5px;
+  }
+}
+
+.verifyFinding {
+  margin-right: 14px;
+}
+#unreadOnly {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--teal);
+}
+.researchOpt {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+#runForm .choices {
+  max-height: 28vh;
+  overflow: auto;
+  padding: 2px;
+}
+@media (min-width: 680px) {
+  #runForm .choices {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  #runForm .choices label {
+    font-size: 12px;
+    gap: 5px;
+    padding: 8px;
+  }
+}
+#runForm .actions.end {
+  position: sticky;
+  bottom: 0;
+  background: #fff;
+  padding: 10px 0 2px;
+  border-top: 1px solid var(--line);
+}
