@@ -112,3 +112,7 @@ Two assignments can run at once. One AI audit and one deep scan may be active or
 - For Laragon on Windows, keep the checkout outside the web root. Copy only `laragon.php` to the localhost site's `agentdesk/index.php`. The launcher expects the checkout under `%USERPROFILE%/AgentDesk` or an absolute `AGENTDESK_HOME` in the PHP environment. Ensure Node is on PATH.
 - Run `npm test` after installing both sets of dependencies. Provider tests use local stand-ins and make no paid model requests. Run `node art.mjs` to regenerate illustrations and icons.
 - Geist and Lucide are bundled with their [font license](public/LICENSE-Geist.txt) and [icon license](LICENSE-Lucide.txt).
+
+## License
+
+MIT. See [LICENSE](LICENSE). Lucide icons and Geist fonts keep their own licenses, included alongside them.
