@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { audit } from "./evidence.mjs";
 import path from "node:path";
@@ -57,8 +58,7 @@ export function analyze(f, source, id, report) {
                 key,
                 same ? "info" : "warning",
                 item.name ? "Duplicate property" : "Duplicate case",
-                JSON.stringify(key.text.slice(0, 90)) +
-                  " was first declared at line " +
+                "First declared at line " +
                   line +
                   ". " +
                   (same
@@ -114,7 +114,9 @@ export function analyze(f, source, id, report) {
         );
       }
       if (/^(?:it|test|describe|suite)$/.test(call)) {
-        const opts = node.arguments[1];
+        const [first, second] = node.arguments;
+        const opts =
+          first && ts.isObjectLiteralExpression(first) ? first : second;
         if (opts && ts.isObjectLiteralExpression(opts))
           for (const prop of opts.properties) {
             if (
@@ -136,7 +138,30 @@ export function analyze(f, source, id, report) {
   }
   visit(tree);
 }
-export function run({ project, scope, id, mode, brief }) {
+const excludedExcerpt =
+  /(?:secret|password|credential|config|oauth|apikey|seed|fixture|\.env)/i;
+export function rankCandidates(pool, findings, brief, id) {
+  const terms = brief.toLowerCase().match(/[a-z0-9_-]{3,}/g) || [];
+  const flagged = new Set(findings.map((x) => x.file));
+  const candidates = [];
+  for (const { f, size } of pool) {
+    if (
+      size >= 2e6 ||
+      excludedExcerpt.test(f) ||
+      !(/\.(css|php|html|vue|svelte)$/i.test(f) || js.test(f) || code.test(f))
+    )
+      continue;
+    const name = f.toLowerCase();
+    const score =
+      terms.filter((t) => name.includes(t)).length * 5 +
+      Number(flagged.has(f)) * 3 +
+      Number((id === "tests") === testFile(f));
+    candidates.push({ f, score });
+  }
+  return candidates.sort((a, b) => b.score - a.score || a.f.localeCompare(b.f));
+}
+
+export function run({ project, scope, id, mode, brief = "", snapshot }) {
   let last = 0;
   function progress(done, total) {
     if (
@@ -148,7 +173,7 @@ export function run({ project, scope, id, mode, brief }) {
       parentPort.postMessage({ progress: { done, total } });
     }
   }
-  const { dir, files, repo, trackedSecrets } = inventory(project);
+  const { dir, files, repo, trackedSecrets } = snapshot ?? inventory(project);
   const start = performance.now(),
     items = [],
     omitted = [];
@@ -180,7 +205,35 @@ export function run({ project, scope, id, mode, brief }) {
   let checked = 0,
     summary,
     skipped = 0;
-  const read = (f) => fs.readFileSync(path.join(dir, f), "utf8");
+  const metadata = new Map(selected.map((item) => [item.f, item]));
+  const revisions = new Map();
+  const includeSource =
+    mode === "codex" &&
+    !["security", "docs", "packages", "schema"].includes(id);
+  // A shared inventory describes one point in time. Fail stale jobs rather
+  // than combining the original evidence with a different source revision.
+  const read = (f) => {
+    const file = path.join(dir, f);
+    const { size, mtimeMs } = metadata.get(f);
+    const changed = () =>
+      Error("Source changed during review. Run the check again: " + f);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (
+      !stat?.isFile() ||
+      stat.size !== size ||
+      (mtimeMs !== undefined && stat.mtimeMs !== mtimeMs) ||
+      path.relative(file, fs.realpathSync.native(file)) !== ""
+    )
+      throw changed();
+    const bytes = fs.readFileSync(file);
+    if (bytes.length !== size) throw changed();
+    if (includeSource && !excludedExcerpt.test(f)) {
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      if (revisions.has(f) && digest !== revisions.get(f)) throw changed();
+      revisions.set(f, digest);
+    }
+    return bytes.toString("utf8");
+  };
   let pool = selected;
   if (special(id)) {
     const output = specialist({
@@ -197,6 +250,8 @@ export function run({ project, scope, id, mode, brief }) {
     checked = output.checked;
     summary = output.summary;
     pool = output.targets;
+  } else if (id === "security" && scope !== "all" && !selected.length) {
+    summary = "No files in this section. Repository checks skipped.";
   } else if (id === "security") {
     if (repo) {
       for (const file of trackedSecrets)
@@ -351,29 +406,8 @@ export function run({ project, scope, id, mode, brief }) {
   if (mode === "codex" && checked) {
     const task = agents.find((a) => a.id === id).brief;
     let excerpts = "";
-    if (!["security", "docs", "packages", "schema"].includes(id)) {
-      const terms = brief.toLowerCase().match(/[a-z0-9_-]{3,}/g) || [];
-      const rank = (f) =>
-        terms.filter((t) => f.toLowerCase().includes(t)).length * 5 +
-        Number(findings.some((x) => x.file === f)) * 3 +
-        Number((id === "tests") === testFile(f));
-      const candidates = pool
-        .filter(
-          (x) =>
-            x.size < 2e6 &&
-            (/\.(css|php|html|vue|svelte)$/i.test(x.f) ||
-              js.test(x.f) ||
-              code.test(x.f)),
-        )
-        .filter(
-          (x) =>
-            !/(?:secret|password|credential|config|oauth|apikey|seed|fixture|\.env)/i.test(
-              x.f,
-            ),
-        );
-      candidates.sort(
-        (a, b) => rank(b.f) - rank(a.f) || a.f.localeCompare(b.f),
-      );
+    if (includeSource) {
+      const candidates = rankCandidates(pool, findings, brief, id);
       for (const { f } of candidates) {
         if (excerpts.length >= 36000 || context.length >= 12) break;
         const body = read(f).slice(0, Math.min(6000, 36000 - excerpts.length));
@@ -394,15 +428,21 @@ export function run({ project, scope, id, mode, brief }) {
       "Project: " + project.name + ", section: " + scope,
       "User focus: " + brief,
       summary,
-      JSON.stringify(findings.slice(0, 15)),
+      JSON.stringify(
+        findings
+          .filter(
+            ({ file }) => sections.has(file) && !excludedExcerpt.test(file),
+          )
+          .slice(0, 15),
+      ),
       excerpts || "No source excerpts provided. Review the check results only.",
     ].join("\n");
   }
   progress(checked, checked);
   return { checked, summary, findings, context, prompt, ...evidence };
 }
-export function plan({ project, scope }) {
-  const { files, repo } = inventory(project);
+export function plan({ project, scope, snapshot }) {
+  const { files, repo } = snapshot ?? inventory(project);
   const team = [];
   for (const { id, ai } of agents) {
     if (ai) continue;
@@ -424,9 +464,21 @@ export function plan({ project, scope }) {
       if (id === "tests") return js.test(f) && testFile(f);
       return matchesRole(id, f);
     });
-    if (match || (id === "security" && repo)) team.push(id);
+    if (
+      match ||
+      (id === "security" &&
+        repo &&
+        (scope === "all" || files.some((x) => x.section === scope)))
+    )
+      team.push(id);
   }
   return team;
 }
 if (parentPort)
-  parentPort.postMessage(workerData.plan ? plan(workerData) : run(workerData));
+  parentPort.postMessage(
+    workerData.inventoryOnly
+      ? inventory(workerData.project)
+      : workerData.plan
+        ? plan(workerData)
+        : run(workerData),
+  );

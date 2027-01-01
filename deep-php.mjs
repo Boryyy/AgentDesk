@@ -9,13 +9,16 @@ const tool = path.join(
   import.meta.dirname,
   "vendor/phpstan/phpstan/phpstan.phar",
 );
-export function phpRule(id, file, message) {
-  if (
+function syntaxError(id, message) {
+  return (
     id === "phpstan.parse" ||
     id === "parse.syntax" ||
     id === "phpstan.syntax" ||
     /^(?:Syntax error|Parse error)/i.test(message)
-  )
+  );
+}
+export function phpRule(id, file, message) {
+  if (syntaxError(id, message))
     return [
       /^(?:index|autoload)\.php$/.test(file) ? "critical" : "high",
       "PHP cannot parse this file",
@@ -108,27 +111,92 @@ export function phpRule(id, file, message) {
     ];
   return null;
 }
-export function phpReport(text, dir, files, scope) {
+// Exact paths take precedence, including case-sensitive directories on Windows.
+// Accept Windows casing differences only when the mapping is unambiguous.
+function phpFileLookup(dir, files) {
+  const exact = new Map(),
+    folded = new Map();
+  for (const item of files) {
+    const file = path.resolve(dir, item.f);
+    exact.set(file, item);
+    if (process.platform === "win32") {
+      const key = file.toLowerCase();
+      folded.set(key, folded.has(key) ? undefined : item);
+    }
+  }
+  return (file) => exact.get(file) ?? folded.get(file.toLowerCase());
+}
+function parsePHPReport(text) {
   const start = text.search(/^\{"totals":/m);
   if (start < 0)
     throw Error(
       "PHPStan did not return a complete JSON report. Check PHP and the analyzer installation.",
     );
   const result = JSON.parse(text.slice(start));
-  if (result.errors?.length || result.totals.errors)
+  const record = (x) =>
+    x !== null && typeof x === "object" && !Array.isArray(x);
+  const count = (n) => Number.isSafeInteger(n) && n >= 0;
+  const invalid = () =>
+    Error(
+      "Incomplete or inconsistent PHPStan report. No clean result inferred.",
+    );
+  if (
+    !record(result) ||
+    !record(result.totals) ||
+    !count(result.totals.file_errors) ||
+    !count(result.totals.errors) ||
+    !Array.isArray(result.errors) ||
+    // PHP's empty associative array is encoded as [].
+    !(
+      record(result.files) ||
+      (Array.isArray(result.files) && !result.files.length)
+    )
+  )
+    throw invalid();
+  if (result.errors.length || result.totals.errors)
     throw Error(
       "PHPStan reported an analysis failure. No clean result inferred.",
     );
-  const byFile = new Map(
-    files.map((x) => [path.resolve(dir, x.f).toLowerCase(), x]),
-  );
+  let messages = 0;
+  for (const data of Object.values(result.files)) {
+    if (
+      !record(data) ||
+      !Array.isArray(data.messages) ||
+      data.errors !== data.messages.length
+    )
+      throw invalid();
+    for (const m of data.messages) {
+      if (
+        !record(m) ||
+        typeof m.message !== "string" ||
+        !m.message.trim() ||
+        !(m.line === null || count(m.line)) ||
+        (m.identifier != null && typeof m.identifier !== "string")
+      )
+        throw invalid();
+    }
+    messages += data.messages.length;
+  }
+  if (messages !== result.totals.file_errors) throw invalid();
+  return result;
+}
+export function phpReport(text, dir, files, scope) {
+  return formatPHPReport(parsePHPReport(text), dir, files, scope);
+}
+function formatPHPReport(result, dir, files, scope, invalid) {
+  const lookup = phpFileLookup(dir, files);
   const findings = [];
   let suppressed = 0;
   const disabled = {};
   for (const [file, data] of Object.entries(result.files)) {
-    const item = byFile.get(path.resolve(file).toLowerCase());
+    const item = lookup(path.resolve(file));
     if (!item)
       throw Error("PHPStan reported a file outside the selected inventory.");
+    if (
+      invalid &&
+      data.messages.some((m) => syntaxError(m.identifier, m.message))
+    )
+      invalid.add(item.f);
     if (scope !== "all" && item.section !== scope) continue;
     for (const m of data.messages) {
       const id = m.identifier || "parse",
@@ -313,38 +381,22 @@ export async function analyzePHP({ dir, files }, scope, notify, signal) {
             ),
       );
     });
-    const report = phpReport(output, dir, targets, scope);
+    const parsed = parsePHPReport(output);
+    const invalid = new Set();
+    const report = formatPHPReport(parsed, dir, targets, scope, invalid);
     if (wordpress) {
       report.wordpress = true;
       report.summary += " WordPress definitions loaded for plugin code.";
     }
-    const parsed = JSON.parse(output.slice(output.search(/^\{"totals":/m)));
-    const invalid = new Set(
-      Object.entries(parsed.files)
-        .filter(([, data]) =>
-          data.messages.some(
-            (m) =>
-              m.identifier === "phpstan.parse" ||
-              /^Syntax error/i.test(m.message),
-          ),
-        )
-        .map(([name]) => path.resolve(name).toLowerCase()),
-    );
     if (invalid.size) {
-      const remaining = targets.filter(
-        (item) => !invalid.has(path.resolve(dir, item.f).toLowerCase()),
-      );
-      if (remaining.length === targets.length)
-        throw Error("Unmapped syntax error. Cannot verify remaining files.");
+      const remaining = targets.filter((item) => !invalid.has(item.f));
       const rest = await analyzePHP(
         { dir, files: remaining },
         scope,
         notify,
         signal,
       );
-      const syntax = report.findings.filter((f) =>
-        invalid.has(path.resolve(dir, f.file).toLowerCase()),
-      );
+      const syntax = report.findings.filter((f) => invalid.has(f.file));
       return {
         checked: report.checked,
         wordpress,

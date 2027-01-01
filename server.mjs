@@ -13,6 +13,7 @@ function commitOf(root) {
     return git(root, "rev-parse", "--short", "HEAD").trim();
   } catch {}
 }
+import { model as codexModel, effort as codexEffort } from "./agent-run.mjs";
 import { review, slow } from "./review.mjs";
 
 import {
@@ -21,6 +22,7 @@ import {
   threshold,
   stats,
   staffing,
+  finish,
   validateReport,
   employment,
   isFired,
@@ -58,10 +60,9 @@ for (const p of projects) {
   p.root = path.resolve(import.meta.dirname, p.root);
 }
 const test = process.argv.includes("--test-panel");
-const port = test ? 4748 : 4747;
-const host = "127.0.0.1:" + port,
-  origin = "http://" + host,
-  token = randomUUID();
+const port = test ? (process.env.AGENTDESK_TEST_PORT === "0" ? 0 : 4748) : 4747;
+let host, origin;
+const token = randomUUID();
 const dir = test ? path.join(import.meta.dirname, ".test/instance") : dataDir;
 const database = path.join(dir, "history.json");
 const root = import.meta.dirname;
@@ -78,37 +79,164 @@ const state = {
   disabled: [],
   resolved: {},
 };
+// How many specialists may work at once. More finish sooner and use the
+// provider allowance faster.
+const workers = Math.min(
+  16,
+  Math.max(1, Math.floor(Number(process.env.AGENTDESK_WORKERS)) || 2),
+);
 const live = new Map();
-let revision = 0;
+let revision = 0,
+  baseRevision = 0;
+const patches = new Map();
+const verifying = new Map();
+const inventories = new Map();
 const abort = (id) => live.get(id)?.abort();
-function save() {
-  revision++;
-  fs.writeFileSync(database + ".tmp", JSON.stringify(state));
-  fs.renameSync(database + ".tmp", database);
+const checking = (r) => ["queued", "running"].includes(r.verification?.status);
+function changed() {
+  baseRevision = ++revision;
+  patches.clear();
 }
+function progress(patch) {
+  patches.set(patch.job || patch.run, patch);
+  revision++;
+}
+
+// Run acceptance is durable before work starts. Coalesce worker transitions;
+// on I/O failure leave the last snapshot intact and suspend dispatch until retry.
+let flushTimer, flushAt, storageError;
+function scheduleFlush(ms = 1000) {
+  if (flushTimer && flushAt <= Date.now() + ms) return;
+  clearTimeout(flushTimer);
+  flushAt = Date.now() + ms;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    try {
+      save(state.runs, false);
+      queue();
+    } catch {
+      /* save schedules recovery */
+    }
+  }, ms);
+}
+function save(runs = state.runs, invalidate = true) {
+  const recovering = Boolean(storageError);
+  clearTimeout(flushTimer);
+  flushTimer = null;
+  let completed = 0;
+  const keep = runs.filter(
+    (r) => r.jobs.some(active) || checking(r) || ++completed <= 100,
+  );
+  const resolved = { ...state.resolved };
+  const obsolete = new Set(state.cleanup);
+  if (keep.length !== runs.length) {
+    const ids = new Set(keep.map((r) => r.id));
+    for (const old of runs)
+      if (!ids.has(old.id))
+        for (const job of old.jobs) {
+          delete resolved[job.id];
+          if (job.evidence) obsolete.add(job.id);
+        }
+  }
+  try {
+    fs.writeFileSync(
+      database + ".tmp",
+      JSON.stringify({
+        ...state,
+        runs: keep,
+        resolved,
+        cleanup: [...obsolete],
+      }),
+    );
+    fs.renameSync(database + ".tmp", database);
+  } catch (err) {
+    storageError =
+      "History could not be saved. New work is suspended while AgentDesk retries.";
+    console.error(storageError, err.code);
+    changed();
+    scheduleFlush(3000);
+    throw Error(storageError);
+  }
+  storageError = null;
+  state.runs = keep;
+  state.resolved = resolved;
+  state.cleanup = [];
+  for (const id of obsolete) {
+    try {
+      fs.rmSync(evidencePath(id), { force: true });
+    } catch {
+      state.cleanup.push(id);
+    }
+  }
+  if (state.cleanup.length) scheduleFlush(30000);
+  if (invalidate || recovering || keep.length !== runs.length) changed();
+}
+function workerChange() {
+  changed();
+  if (
+    live.size ||
+    verifying.size ||
+    storageError ||
+    (!state.paused &&
+      state.runs.some((r) => r.jobs.some(active) || checking(r)))
+  )
+    scheduleFlush();
+  else {
+    try {
+      save();
+    } catch {
+      return;
+    }
+  }
+  queue();
+}
+
+function quickSnapshot(run, project) {
+  if (!inventories.has(run.id))
+    inventories.set(
+      run.id,
+      new Promise((resolve, reject) => {
+        const worker = new Worker(new URL("./check.mjs", import.meta.url), {
+          workerData: { project, inventoryOnly: true },
+        });
+        const limit = setTimeout(() => worker.terminate(), 45000);
+        worker.once("message", resolve);
+        worker.once("error", reject);
+        worker.once("exit", () => {
+          clearTimeout(limit);
+          reject(Error("Could not collect the project inventory."));
+        });
+      }),
+    );
+  return inventories.get(run.id);
+}
+
 function queue() {
-  if (state.paused) return;
-  for (const run of [...state.runs].reverse()) {
+  if (state.paused || storageError) return;
+  const oldest = [...state.runs].reverse();
+  const waiting = oldest.find((r) => r.verification?.status === "queued");
+  if (!verifying.size && waiting) startVerify(waiting);
+  for (const run of oldest) {
     for (const job of run.jobs) {
-      if (live.size >= 2) return;
+      if (live.size >= workers) return;
       if (job.status !== "queued" || live.has(job.id)) continue;
       const ctrl = new AbortController();
       live.set(job.id, ctrl);
-      execute(run, job, ctrl.signal).finally(() => {
-        live.delete(job.id);
-        if (run.verify && !run.verification && !run.jobs.some(active))
-          startVerify(run);
-        save();
-        queue();
-      });
+      execute(run, job, ctrl.signal)
+        .catch((e) => {
+          job.status = "failed";
+          job.error = String(e.message).slice(0, 400);
+        })
+        .finally(() => {
+          live.delete(job.id);
+          settleRuns();
+          workerChange();
+        });
     }
   }
 }
-// Second pass over an AI audit: a fresh session re-reads each finding's code,
-// tries to refute it and merges reports that share a root cause.
-const verifying = new Map();
-function startVerify(run) {
-  const findings = run.jobs.flatMap((j) =>
+function candidates(run) {
+  return run.jobs.flatMap((j) =>
     j.status === "completed"
       ? (j.findings || []).map((f, i) => ({
           key: j.id + ":" + i,
@@ -121,62 +249,131 @@ function startVerify(run) {
         }))
       : [],
   );
-  if (!findings.length) return false;
-  const ctrl = new AbortController();
-  verifying.set(run.id, ctrl);
+}
+function verifyProject(run) {
+  const project = projects.find((p) => p.id === run.project);
+  requireInput(
+    project &&
+      fs.existsSync(run.root) &&
+      fs.existsSync(project.root) &&
+      path.resolve(project.root) === path.resolve(run.root) &&
+      (!run.realRoot || fs.realpathSync.native(project.root) === run.realRoot),
+    "This project has moved. Verify it from the original checkout.",
+  );
+  return project;
+}
+function enqueueVerify(run) {
+  const total = candidates(run).length;
+  if (!total) return false;
   const v = (run.verification = {
-    status: "running",
-    started: now(),
-    total: findings.length,
-    commit: commitOf(run.root),
+    ...run.verification,
+    status: "queued",
+    total,
   });
+  delete v.progress;
+  delete v.error;
+  delete v.ended;
+  delete v.started;
+  return true;
+}
+// This runs for both worker completion and cancellation of queued jobs.
+function settleRuns() {
+  for (const run of state.runs) {
+    if (run.jobs.some(active)) continue;
+    inventories.delete(run.id);
+    if (run.verify && !run.verification && !run.autoChecked) {
+      run.autoChecked = true;
+      enqueueVerify(run);
+    }
+  }
+}
+function startVerify(run) {
+  const ctrl = new AbortController(),
+    v = run.verification;
+  verifying.set(run.id, ctrl);
+  v.status = "running";
+  v.started = now();
+  const previousCommit = v.commit;
+  const retry = Boolean(v.items);
+  let timedOut = false;
   new Promise((resolve, reject) => {
+    const project = verifyProject(run);
+    const old = run.jobs.find((j) => j.evidence?.model)?.evidence;
+    const provider = {
+      ...choose(providers, run.provider, false),
+      model: run.model || old?.model,
+      effort: run.effort || old?.effort,
+    };
+    const findings = candidates(run);
+    v.attemptCommit = commitOf(run.root);
     const worker = new Worker(new URL("./verify.mjs", import.meta.url), {
       workerData: {
         mode: "verify",
-        project: projects.find((p) => p.id === run.project),
+        project,
         scope: run.scope,
-        provider: {
-          ...choose(providers, run.provider, false),
-          model: run.model,
-          effort: run.effort,
-        },
+        provider,
         findings,
+        checkpoint: v.checkpoint,
       },
     });
     const stop = () => worker.postMessage("cancel");
     ctrl.signal.addEventListener("abort", stop, { once: true });
-    const timer = setTimeout(stop, 3600000);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, 3600000);
     worker.once("error", reject);
     worker.on("message", (msg) => {
+      if (ctrl.signal.aborted && !timedOut) return;
+      if (msg.checkpoint) {
+        v.checkpoint = msg.checkpoint;
+        scheduleFlush();
+      }
       if (msg.progress) {
         v.progress = msg.progress;
-        revision++;
-      } else resolve(msg.result);
+        progress({ run: run.id, progress: msg.progress });
+      } else if (msg.result) resolve(msg.result);
     });
     worker.once("exit", () => {
       clearTimeout(timer);
       reject(Error("Verification interrupted or timed out."));
     });
   })
-    .then((result) => Object.assign(v, result, { status: "completed" }))
+    .then((result) => {
+      const interrupted = ctrl.signal.aborted;
+      const incomplete = result.failed || result.counts?.unverified;
+      if (interrupted && !timedOut) return;
+      if (!retry || (!interrupted && !incomplete)) Object.assign(v, result);
+      else if (!interrupted && incomplete)
+        throw Error("Retry incomplete. The previous verdicts are retained.");
+      if (!interrupted && !incomplete) delete v.checkpoint;
+      v.status = interrupted ? "cancelled" : "completed";
+    })
     .catch((e) => {
       v.status = ctrl.signal.aborted ? "cancelled" : "failed";
       v.error = String(e.message).slice(0, 400);
     })
     .finally(() => {
+      if (ctrl.signal.aborted) v.status = timedOut ? "failed" : "cancelled";
+      if (timedOut)
+        v.error = "Verification timed out. Completed batches are retained.";
+      v.commit =
+        v.status !== "completed" && retry ? previousCommit : v.attemptCommit;
+      delete v.attemptCommit;
       v.ended = now();
       delete v.progress;
       verifying.delete(run.id);
-      save();
+      workerChange();
     });
-  return true;
+  changed();
+  scheduleFlush();
 }
 async function execute(run, job, signal) {
   job.started = now();
   job.status = run.mode === "agent" ? "reviewing" : "running";
   try {
-    save();
+    changed();
+    scheduleFlush();
     const workerData = {
       project: projects.find((p) => p.id === run.project),
       scope: run.scope,
@@ -193,6 +390,10 @@ async function execute(run, job, signal) {
       id: job.agent,
       track: true,
     };
+    if (["local", "codex"].includes(run.mode)) {
+      workerData.snapshot = await quickSnapshot(run, workerData.project);
+      if (signal.aborted) return;
+    }
     const result = await new Promise((resolve, reject) => {
       const worker = new Worker(
         new URL(
@@ -233,7 +434,18 @@ async function execute(run, job, signal) {
         if (msg.progress) {
           job.progress = msg.progress;
           job.pulse = now();
-          revision++;
+          scheduleFlush(10000);
+          progress({
+            run: run.id,
+            job: job.id,
+            progress: job.progress,
+            pulse: job.pulse,
+          });
+          return;
+        }
+        if (msg.fault === "report") {
+          job.fault = "report";
+          reject(Error(msg.error || "Invalid AI report."));
           return;
         }
         resolve(msg);
@@ -258,20 +470,22 @@ async function execute(run, job, signal) {
     });
     job.checkedAt = now();
     Object.assign(job, data);
-    if (prompt) {
+    if (prompt && job.checked) {
       job.status = "reviewing";
       job.reviewStarted = now();
-      save();
+      changed();
+      scheduleFlush();
       job.review = await review(prompt, signal, workerData.provider);
     }
     if (!signal.aborted) job.status = job.checked ? "completed" : "skipped";
   } catch (e) {
     if (!signal.aborted) {
       job.status = "failed";
-      job.error = e.message.slice(0, 400);
+      if (e.code === "INVALID_REPORT") job.fault = "report";
+      job.error = String(e.message).slice(0, 400);
     }
   } finally {
-    job.ended = now();
+    if (!job.ended) finish(state, job);
     job.comparison = comparison(run, job, state.runs);
     evaluate(state, job, abort);
   }
@@ -315,11 +529,31 @@ async function action(url, b) {
     }
   }
   if (url === "/api/start") {
+    if (b.requestId !== undefined) {
+      requireInput(
+        typeof b.requestId === "string" &&
+          /^[a-zA-Z0-9_-]{8,100}$/.test(b.requestId),
+        "Invalid submission ID.",
+      );
+      const prior = state.runs.find((r) => r.requestId === b.requestId);
+      if (prior) {
+        requireInput(
+          prior.project === b.project,
+          "Submission belongs to another project.",
+        );
+        return { id: prior.id };
+      }
+    }
     const p = projects.find((p) => p.id === b.project);
     requireInput(p && fs.existsSync(p.root), "Project folder unavailable.");
+    requireInput(
+      b.root === undefined || b.root === p.root,
+      "The project folder changed. Reopen the run form.",
+    );
     requireInput(b.scope === "all" || areas(p).some((s) => s.id === b.scope));
     requireInput(
       ["local", "codex", "deep", "agent"].includes(b.mode) &&
+        (b.verify === undefined || typeof b.verify === "boolean") &&
         (b.research === undefined || typeof b.research === "boolean") &&
         typeof b.brief === "string" &&
         b.brief.length <= 1500,
@@ -377,10 +611,18 @@ async function action(url, b) {
       option(b.model) && option(b.effort),
       "Invalid model or effort.",
     );
-    const model = provider ? b.model : undefined,
-      effort = provider ? b.effort : undefined;
+    if (b.model || b.effort)
+      requireInput(
+        provider && publicProviders([provider])[0].tunable,
+        "This provider does not support model or effort overrides.",
+      );
+    const model =
+        b.model ?? (provider?.id === "codex" ? codexModel : undefined),
+      effort = b.effort ?? (provider?.id === "codex" ? codexEffort : undefined);
     const run = {
       id: randomUUID(),
+      requestId: b.requestId,
+      realRoot: fs.realpathSync.native(p.root),
       provider: provider?.id,
       providerName:
         provider &&
@@ -400,19 +642,15 @@ async function action(url, b) {
       commit: commitOf(p.root),
       jobs: ids.map((agent) => ({ agent, id: randomUUID(), status: "queued" })),
     };
-    state.runs.unshift(run);
-    const past = state.runs.filter((r) => !r.jobs.some(active));
-    for (const old of past.slice(99)) {
-      state.runs.splice(state.runs.indexOf(old), 1);
-      for (const j of old.jobs) {
-        delete state.resolved[j.id];
-        if (j.evidence) fs.rmSync(evidencePath(j.id), { force: true });
-      }
-    }
-    save();
+    save([run, ...state.runs]);
     queue();
     return { id: run.id };
   }
+  if (url === "/api/employment" || url === "/api/agent")
+    requireInput(
+      b.revision === (state.employment[b.agent]?.revision || 0),
+      "Staffing has changed. Reload the agent and try again.",
+    );
   if (url === "/api/employment") {
     employment(state, b.agent, b.action, b.reason, abort);
   } else if (url === "/api/policy") {
@@ -437,6 +675,10 @@ async function action(url, b) {
         !isFired(state, b.agent) &&
         typeof b.enabled === "boolean",
     );
+    state.employment[b.agent] = {
+      ...state.employment[b.agent],
+      revision: b.revision + 1,
+    };
     state.disabled = state.disabled.filter((id) => id !== b.agent);
     if (!b.enabled) state.disabled.push(b.agent);
     record(
@@ -448,14 +690,26 @@ async function action(url, b) {
   } else if (url === "/api/stop") {
     const run = state.runs.find((r) => r.id === b.run);
     requireInput(run);
-    if (!b.job) {
+    const single = Object.hasOwn(b, "job");
+    requireInput(
+      single
+        ? typeof b.job === "string" &&
+            run.jobs.some((j) => j.id === b.job && active(j))
+        : run.jobs.some(active) || checking(run),
+      "Choose an active assignment or run.",
+    );
+    if (!single) {
+      if (run.verification?.status === "queued") {
+        run.verification.status = "cancelled";
+        run.verification.ended = now();
+      }
       run.verify = false;
       verifying.get(run.id)?.abort();
     }
     for (const j of run.jobs)
-      if (active(j) && (!b.job || j.id === b.job)) {
+      if (active(j) && (!single || j.id === b.job)) {
         j.status = "cancelled";
-        j.ended = now();
+        finish(state, j);
         live.get(j.id)?.abort();
       }
   } else if (url === "/api/verify") {
@@ -465,12 +719,22 @@ async function action(url, b) {
       "Choose an AI audit.",
     );
     requireInput(
-      !run.jobs.some(active) && !verifying.has(run.id),
+      !run.jobs.some(active) && !checking(run),
       "This run is still working.",
     );
-    requireInput(verifying.size < 1, "Another verification is running.");
-    delete run.verification;
-    requireInput(startVerify(run), "This run has no findings to verify.");
+    verifyProject(run);
+    choose(providers, run.provider, false);
+    requireInput(candidates(run).length, "This run has no findings to verify.");
+    const previous = run.verification;
+    enqueueVerify(run);
+    try {
+      save();
+    } catch (error) {
+      run.verification = previous;
+      throw error;
+    }
+    queue();
+    return { ok: true };
   } else if (url === "/api/resolve") {
     const j = state.runs.flatMap((r) => r.jobs).find((j) => j.id === b.job);
     requireInput(
@@ -482,6 +746,7 @@ async function action(url, b) {
     if (b.resolved) list.push(b.index);
     state.resolved[j.id] = list;
   } else throw Error("Unknown action.");
+  settleRuns();
   save();
   queue();
   return { ok: true };
@@ -551,7 +816,21 @@ const server = http.createServer(async (req, res) => {
           res.end();
           return;
         }
+        const prior = req.headers["if-none-match"];
+        if (
+          req.headers["x-agentdesk-delta"] === "1" &&
+          prior?.startsWith('"' + token + "-")
+        ) {
+          const n = Number(prior.slice(token.length + 2, -1));
+          if (Number.isSafeInteger(n) && n >= baseRevision && n < revision)
+            return send(200, {
+              progressOnly: true,
+              patches: [...patches.values()],
+            });
+        }
         return send(200, {
+          workers,
+          storageError,
           providers: publicProviders(providers),
           threshold,
           team: agents.map((a) => stats(state, a.id)),
@@ -566,6 +845,16 @@ const server = http.createServer(async (req, res) => {
       if (!/^[a-z0-9.-]+$/i.test(file) || !types[ext]) return send(404, {});
       const asset = path.join(root, "public", file);
       if (!fs.existsSync(asset)) return send(404, {});
+      if (ext === ".svg") {
+        const stat = fs.statSync(asset);
+        const tag = '"' + stat.size + "-" + stat.mtimeMs + '"';
+        res.setHeader("Cache-Control", "private, max-age=3600");
+        res.setHeader("ETag", tag);
+        if (req.headers["if-none-match"] === tag) {
+          res.writeHead(304);
+          return res.end();
+        }
+      }
       return send(200, fs.readFileSync(asset), types[ext]);
     }
     if (
@@ -590,21 +879,56 @@ server.on("error", (e) => {
   process.exitCode = 1;
 });
 server.listen(port, "127.0.0.1", () => {
+  host = "127.0.0.1:" + server.address().port;
+  origin = "http://" + host;
   fs.mkdirSync(auditDir, { recursive: true });
   if (fs.existsSync(database))
     Object.assign(state, JSON.parse(fs.readFileSync(database, "utf8")));
   for (const r of state.runs) {
-    if (r.verification?.status === "running") {
+    // Never start paid verification on a historical run after a restart.
+    r.autoChecked = true;
+    if (checking(r)) {
       r.verification.status = "failed";
+      delete r.verification.attemptCommit;
       r.verification.error = "Service restarted. Verify the run again.";
     }
     for (const j of r.jobs)
       if (active(j)) {
         j.status = "failed";
-        j.ended = now();
+        const last =
+          j.pulse || j.reviewStarted || j.checkedAt || j.started || r.time;
+        finish(state, j, last);
+        j.interrupted = true;
+        j.recoveredAt = now();
         j.error = "Service restarted. Start a new run to retry.";
       }
   }
-  save();
+  // A crash can strand a new file log before its job is saved. Only collect
+  // unreferenced AgentDesk manifests, and never delete a referenced log.
+  const referenced = new Set(
+    state.runs.flatMap((r) => r.jobs.map((j) => j.id)),
+  );
+  const pending = new Set(
+    (state.cleanup || []).filter((id) => !referenced.has(id)),
+  );
+  for (const name of fs.readdirSync(auditDir)) {
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json$/.test(name))
+      continue;
+    const id = name.slice(0, -5);
+    if (referenced.has(id) || pending.has(id)) continue;
+    try {
+      const manifest = JSON.parse(fs.readFileSync(evidencePath(id), "utf8"));
+      if (Array.isArray(manifest.entries) && Array.isArray(manifest.skipped))
+        pending.add(id);
+    } catch {
+      /* Leave unknown files alone. */
+    }
+  }
+  state.cleanup = [...pending];
+  try {
+    save();
+  } catch {
+    /* retry scheduled */
+  }
   console.log(origin);
 });

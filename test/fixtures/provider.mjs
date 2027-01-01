@@ -16,6 +16,12 @@ const audit = prompt.includes("read_lines");
 let url;
 if (id === "codex") {
   assert.equal(opt("--sandbox"), "read-only");
+  const expected = args[0] === "expect";
+  assert.equal(
+    opt("-m"),
+    expected ? args[1] : process.env.AGENTDESK_CODEX_MODEL || "gpt-6.3-astra",
+  );
+  assert.equal(opt("--effort"), expected ? args[2] : "high");
   if (audit)
     url = JSON.parse(
       args
@@ -73,7 +79,10 @@ if (id === "codex" && audit) {
   });
   out({
     type: "turn.completed",
-    usage: { input_tokens: 15, output_tokens: 5 },
+    usage:
+      args[0] === "usage"
+        ? JSON.parse(args[1])
+        : { input_tokens: 15, output_tokens: 5 },
   });
 } else if (id === "claude" || id === "cursor")
   out({ type: "result", result: answer });

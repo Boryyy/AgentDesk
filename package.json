@@ -13,13 +13,14 @@
   },
   "dependencies": {
     "eslint": "10.17.0",
-    "lucide-static": "0.468.0",
     "parse5": "8.1.1",
     "php-parser": "3.7.0",
     "postcss": "8.5.35",
+    "semver": "7.8.6",
     "typescript": "5.9.3"
   },
   "devDependencies": {
+    "lucide-static": "0.468.0",
     "prettier": "3.5.3"
   }
 }

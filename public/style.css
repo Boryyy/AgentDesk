@@ -584,10 +584,45 @@ main {
 .table {
   overflow: hidden;
 }
+.tr,
+.tr strong,
+.tr strong > span,
+.tr > span,
+.heading > div,
+.fixed,
+.crumb,
+.crumb strong,
+.heroText,
+.link,
+.metadata {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.heading > button {
+  flex-shrink: 0;
+}
+.mobileSection,
+.mobileTime {
+  display: none;
+}
+.feedback:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.paged {
+  scroll-margin-top: 75px;
+}
+.paged > .row {
+  margin: 12px 0;
+}
 .tr {
   width: 100%;
   display: grid;
-  grid-template-columns: 1.45fr 1.15fr 1.1fr 0.75fr 1.2fr 16px;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1.15fr) minmax(
+      100px,
+      1.1fr
+    ) minmax(55px, 0.75fr) minmax(0, 1.2fr) 16px;
   gap: 10px;
   align-items: center;
   padding: 12px 20px;
@@ -944,7 +979,14 @@ textarea {
     right: -1%;
   }
   .tr {
-    grid-template-columns: 1.45fr 1fr 1.1fr 0.7fr 16px;
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) minmax(
+        100px,
+        1.1fr
+      ) minmax(55px, 0.7fr) 16px;
+  }
+  .mobileTime {
+    display: block;
+    font-size: 11px;
   }
   .tr > span:nth-child(5) {
     display: none;
@@ -970,6 +1012,10 @@ textarea {
   .crumb {
     gap: 4px;
   }
+  .mobileSection {
+    display: block;
+    font-size: 11px;
+  }
   .crumb svg:first-child,
   .tools button:last-child,
   .tr > span:nth-child(2) {
@@ -993,7 +1039,7 @@ textarea {
   .heading {
     margin-bottom: 18px;
   }
-  .heading p {
+  .heading p:not(.globalNotice) {
     display: none;
   }
   h1 {
@@ -1050,7 +1096,10 @@ textarea {
     padding: 0 7px;
   }
   .tr {
-    grid-template-columns: 1.25fr 1fr 0.45fr 12px;
+    grid-template-columns: minmax(0, 1.25fr) minmax(85px, 1fr) minmax(
+        40px,
+        0.45fr
+      ) 12px;
     gap: 4px;
     padding: 12px 8px;
   }
@@ -1118,4 +1167,6 @@ textarea {
   }
 }
 
-[hidden] { display: none !important; }
+[hidden] {
+  display: none !important;
+}

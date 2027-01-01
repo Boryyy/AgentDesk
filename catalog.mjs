@@ -2,6 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
+// IDs take precedence even if an earlier project has the same display name.
+export function projectByName(projects, name) {
+  const exact = projects.find((p) => p.id === name);
+  if (exact) return exact;
+  const matches = projects.filter((p) => p.name === name);
+  if (matches.length === 1) return matches[0];
+}
+
 export const agents = [
   {
     id: "bugs",
@@ -539,7 +547,7 @@ export function inventory(p, deep = false) {
       }
       const stat = fs.lstatSync(path.join(dir, f));
       if (!stat.isFile()) return;
-      files.push({ f, section, size: stat.size });
+      files.push({ f, section, size: stat.size, mtimeMs: stat.mtimeMs });
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
     }

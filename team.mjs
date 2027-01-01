@@ -41,17 +41,28 @@ export function assessment(j) {
   if (j.feedback === "rework") return "strike";
   return "passed";
 }
+// Never infer completion order or a new employment boundary from the wall clock.
+export function finish(state, job, at = now()) {
+  if (job.sequence == null) {
+    state.sequence = (state.sequence || 0) + 1;
+    job.sequence = state.sequence;
+  }
+  job.ended = at;
+}
+function belongs(contract, job) {
+  if (contract?.sinceSequence != null)
+    return job.sequence != null && job.sequence > contract.sinceSequence;
+  return !contract?.since || job.started >= contract.since;
+}
 export function stats(state, id) {
   const contract = state.employment[id] || {};
   const history = state.runs
     .flatMap((r) => r.jobs)
-    .filter(
-      (j) =>
-        j.agent === id &&
-        j.ended &&
-        (!contract.since || j.started >= contract.since),
-    )
-    .sort((a, b) => b.ended.localeCompare(a.ended));
+    .filter((j) => j.agent === id && j.ended && belongs(contract, j))
+    .sort(
+      (a, b) =>
+        (b.sequence || 0) - (a.sequence || 0) || b.ended.localeCompare(a.ended),
+    );
   const scores = history
     .filter((j) => ["passed", "strike"].includes(assessment(j)))
     .slice(0, 10);
@@ -63,6 +74,7 @@ export function stats(state, id) {
   const latestWork = history.find((j) => assessment(j) !== "neutral");
   return {
     agent: id,
+    revision: 0,
     ...contract,
     streak,
     blocked,
@@ -98,10 +110,12 @@ export function employment(state, id, action, reason, abort = () => {}) {
     throw Error("Unknown HR action.");
   if (typeof reason !== "string" || !reason.trim() || reason.length > 300)
     throw Error("Give a reason of up to 300 characters.");
+  const revision = (state.employment[id]?.revision || 0) + 1;
   if (action === "fire") {
     if (isFired(state, id)) throw Error("Already fired.");
     state.employment[id] = {
       ...state.employment[id],
+      revision,
       firedAt: now(),
       reason: reason.trim(),
     };
@@ -109,13 +123,17 @@ export function employment(state, id, action, reason, abort = () => {}) {
       for (const job of run.jobs)
         if (job.agent === id && active(job)) {
           job.status = "cancelled";
-          job.ended = now();
+          finish(state, job);
           job.error = "Stopped by HR. " + reason.trim();
           abort(job.id);
         }
   } else {
     if (!isFired(state, id)) throw Error("Already on staff.");
-    state.employment[id] = { since: now() };
+    state.employment[id] = {
+      revision,
+      since: now(),
+      sinceSequence: state.sequence || 0,
+    };
   }
   state.disabled = state.disabled.filter((x) => x !== id);
   record(state, id, action === "fire" ? "Fired" : "Rehired", reason.trim());
@@ -146,7 +164,7 @@ export function feedback(state, id, rating, abort) {
   )
     throw Error("Only completed reports with checked files can be rated.");
   const contract = state.employment[j.agent];
-  if (contract?.firedAt || (contract?.since && j.started < contract.since))
+  if (contract?.firedAt || !belongs(contract, j))
     throw Error("Report from a closed employment period.");
   if ((j.feedback || "clear") === rating) return;
   j.feedback = rating === "clear" ? null : rating;

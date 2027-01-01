@@ -45,11 +45,16 @@ export function analyzeJS({ dir, files }, scope, notify) {
   const selected = candidates.filter(
     (x) => scope === "all" || x.section === scope,
   );
-  const indexed = new Map(
-    files
-      .filter((x) => js.test(x.f))
-      .map((x) => [path.resolve(dir, x.f).toLowerCase(), x]),
-  );
+  if (!selected.length)
+    return {
+      checked: 0,
+      linted: [],
+      unparsed: [],
+      disabled: {},
+      extraRules,
+      findings: [],
+      summary: "No JS/TS sources in this section.",
+    };
   const opts = {
     noEmit: true,
     allowJs: true,
@@ -64,13 +69,16 @@ export function analyzeJS({ dir, files }, scope, notify) {
     moduleDetection: ts.ModuleDetectionKind.Force,
   };
   const host = ts.createCompilerHost(opts);
-  const lib = path
-    .dirname(path.resolve(ts.getDefaultLibFilePath(opts)))
-    .toLowerCase();
+  const key = (f) => host.getCanonicalFileName(path.resolve(f));
+  const indexed = new Map(
+    files
+      .filter((x) => js.test(x.f))
+      .map((x) => [key(path.resolve(dir, x.f)), x]),
+  );
+  const lib = key(path.dirname(ts.getDefaultLibFilePath(opts)));
   const allowed = (f) =>
-    indexed.has(path.resolve(f).toLowerCase()) ||
-    (path.dirname(path.resolve(f)).toLowerCase() === lib &&
-      /^lib[.].*[.]ts$/i.test(path.basename(f)));
+    indexed.has(key(f)) ||
+    (key(path.dirname(f)) === lib && /^lib[.].*[.]ts$/i.test(path.basename(f)));
   for (const k of ["fileExists", "readFile"]) {
     const original = host[k];
     host[k] = (f) =>

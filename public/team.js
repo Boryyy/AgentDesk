@@ -2,6 +2,8 @@ const tiers = ["critical", "high", "medium", "low", "info"];
 let severity = "all",
   originFilter = "all",
   showAll = false;
+const activeRun = (r) =>
+  r.jobs.some(busy) || (r.verification && busy(r.verification));
 function verification(r) {
   if (r.mode !== "agent" || r.jobs.some(busy)) return "";
   const v = r.verification,
@@ -12,8 +14,13 @@ function verification(r) {
   if (!v)
     return r.jobs.some((j) => j.findings?.length)
       ? head("Not run") +
-          `<div class="panel summary"><p>These findings have not had a second pass. The verifier re-reads the code behind each one, tries to refute it and merges duplicates.</p>${again("Verify findings")}</div>`
+          `<div class="panel summary"><p>These findings have not had a second pass. The verifier checks citations and groups duplicates within each batch.</p>${again("Verify findings")}</div>`
       : "";
+  if (v.status === "queued")
+    return (
+      head("Queued") +
+      `<div class="panel summary"><p>${data.paused ? "Verification will wait until the queue resumes." : "Waiting for a verifier."}</p></div>`
+    );
   if (v.status === "running")
     return (
       head("Running") +
@@ -22,7 +29,7 @@ function verification(r) {
   if (v.status !== "completed")
     return (
       head(v.status) +
-      `<div class="panel summary"><p class="notice">${esc(v.error || "Verification stopped.")}</p>${again("Verify again")}</div>`
+      `<div class="panel summary"><p class="notice">${esc(v.error || "Verification stopped.")}${v.items ? " Earlier verdicts are still shown." : ""}</p>${again("Verify again")}</div>`
     );
   const c = v.counts;
   return (
@@ -30,7 +37,7 @@ function verification(r) {
       v.total +
         " reports → " +
         c.groups +
-        " distinct · " +
+        " groups · " +
         duration(Date.parse(v.ended) - Date.parse(v.started)),
     ) +
     summaryTiles([
@@ -43,7 +50,7 @@ function verification(r) {
       v.commit && r.commit !== v.commit
         ? `<p class="notice">${r.commit ? "The code moved from " + esc(r.commit) + " to " + esc(v.commit) + " after this audit" : "This audit predates commit tracking and was verified against " + esc(v.commit)}. Refuted can mean the defect has since been fixed.</p>`
         : ""
-    }<p>${v.sessions} verifier session${v.sessions === 1 ? "" : "s"} made ${v.calls} tool calls and read ${v.lines.toLocaleString("en")} lines. ${c.unverified ? c.unverified + " could not be checked. " : ""}${v.failed ? v.failed + " session" + (v.failed === 1 ? "" : "s") + " failed. " : ""}Refuted and duplicate reports are hidden from the counts below. Open an assignment to see every report with its verdict. Confirmed means the code path was re-read, not that a test reproduced it.</p>${c.unverified ? again("Verify again") : ""}</div>`
+    }<p>${v.sessions} verifier session${v.sessions === 1 ? "" : "s"} made ${v.calls} tool calls and read ${v.lines.toLocaleString("en")} lines. ${c.unverified ? c.unverified + " could not be checked. " : ""}${v.failed ? v.failed + " session" + (v.failed === 1 ? "" : "s") + " failed. " : ""}Refuted and duplicate reports are hidden from the counts below. Open an assignment to see every report with its verdict. Confirmation is a reviewer judgment. Reproduce important findings with a test. Duplicate reports can remain across batches.</p>${c.unverified ? again("Verify again") : ""}</div>`
   );
 }
 const tier = (f) => ({ error: "high", warning: "medium" })[f.level] || f.level;
@@ -76,7 +83,7 @@ const engineName = (j) =>
       ? "TypeScript + ESLint"
       : "TypeScript";
 function scanStrip(items, runId = "") {
-  const open = findings(items).filter((f) => !f.done && !f.hidden);
+  const open = findings(items).filter(visibleOpen);
   return `<div class="severityStrip">${tiers
     .map((t) => {
       const n = open.filter((f) => tier(f) === t).length;
@@ -119,18 +126,19 @@ function filtersFor(all) {
         label,
         "",
         "chip " + (originFilter === id ? "chosen" : ""),
-        attr(id),
+        pressed(id, originFilter === id),
       ),
     )
     .join("")}
- ${button("severity", "Critical + high", "", "chip " + (severity === "priority" ? "chosen" : ""), attr("priority"))}${tucked ? button("showAll", (showAll ? "Hide " : "Show ") + tucked + " refuted or duplicate", "", "chip " + (showAll ? "chosen" : "")) : ""}</div>
- <div class="severityStrip">${tiers.map((t) => `<button class="${t} ${severity === t ? "selected" : ""}" data-act="severity" data-id="${t}"><small><i></i>${t}</small><b>${scoped.filter((f) => tier(f) === t && (filter === "all" || (filter === "reviewed") === f.done)).length}</b></button>`).join("")}</div>
- <div class="filters">${["open", "reviewed", "all"].map((id) => button("filter", id + " " + selected.filter((f) => id === "all" || (id === "reviewed") === f.done).length, "", "chip " + (filter === id ? "chosen" : ""), attr(id))).join("")}${severity !== "all" ? button("severity", "Clear severity", "x", "more", attr("all")) : ""}</div>
+ ${button("severity", "Critical + high", "", "chip " + (severity === "priority" ? "chosen" : ""), pressed("priority", severity === "priority"))}${tucked ? button("showAll", (showAll ? "Hide " : "Show ") + tucked + " refuted or duplicate", "", "chip " + (showAll ? "chosen" : ""), `aria-pressed="${showAll}"`) : ""}</div>
+ <div class="severityStrip">${tiers.map((t) => `<button class="${t} ${severity === t ? "selected" : ""}" data-act="severity" aria-pressed="${severity === t}" data-id="${t}"><small><i></i>${t}</small><b>${scoped.filter((f) => tier(f) === t && (filter === "all" || (filter === "reviewed") === f.done)).length}</b></button>`).join("")}</div>
+ <div class="filters">${["open", "reviewed", "all"].map((id) => button("filter", id + " " + selected.filter((f) => id === "all" || (id === "reviewed") === f.done).length, "", "chip " + (filter === id ? "chosen" : ""), pressed(id, filter === id))).join("")}${severity !== "all" ? button("severity", "Clear severity", "x", "more", attr("all")) : ""}</div>
  ${findingList(
    selected.filter(
      (f) => filter === "all" || (filter === "reviewed") === f.done,
    ),
    true,
+   "findings",
  )}`;
 }
 function deepLaunch() {
@@ -150,6 +158,7 @@ const groups = () => [...new Set(data.agents.map((a) => a.group))];
 const lead = (n) =>
   `<span class="bot ${n === 20 ? "teal" : "purple"}"><img src="/bot${n}.svg" alt=""></span>`;
 const attr = (id) => `data-id="${id}"`;
+const pressed = (id, value) => attr(id) + ` aria-pressed="${value}"`;
 const readable = (t) => t.status;
 const color = (t) =>
   t.firedAt
@@ -180,7 +189,7 @@ function leads() {
  <button data-act="nav" data-page="hr">${lead(21)}<div><b>Human resources</b><small>${activeCount} on staff · ${review} need review</small></div>${icon("chevron-right")}</button></div>`;
 }
 function tabs(all) {
-  return `<div class="filters groups">${[...(all ? ["All"] : []), ...groups()].map((g) => button("group", g, "", "chip " + (group === g ? "chosen" : ""), attr(g))).join("")}</div>`;
+  return `<div class="filters groups">${[...(all ? ["All"] : []), ...groups()].map((g) => button("group", g, "", "chip " + (group === g ? "chosen" : ""), pressed(g, group === g))).join("")}</div>`;
 }
 function duration(ms) {
   if (!Number.isFinite(ms) || ms < 0) return "—";
@@ -189,7 +198,7 @@ function duration(ms) {
   return Math.floor(ms / 60000) + "m " + Math.floor((ms % 60000) / 1000) + "s";
 }
 function priority(items) {
-  const list = findings(items).filter((f) => !f.done && !f.hidden);
+  const list = findings(items).filter(visibleOpen);
   const grouped = new Map();
   for (const f of list) {
     const key = [tier(f), f.j.agent, f.title].join("|");
@@ -234,10 +243,8 @@ function reportText(r) {
 function manager() {
   const list = runs(),
     r =
-      list.find((v) => v.id === selectedRun) ||
-      list.find((v) => v.jobs.some(busy)) ||
-      list[0];
-  const toolbar = `<div class="leadbar">${lead(20)}<div><h3>Team manager</h3><p>Two workers can run at once. The queue is ${data.paused ? "paused" : "open"} across all projects.</p></div>${button("pause", data.paused ? "Resume queue" : "Pause queue", data.paused ? "play" : "pause")}</div>`;
+      list.find((v) => v.id === selectedRun) || list.find(activeRun) || list[0];
+  const toolbar = `<div class="leadbar">${lead(20)}<div><h3>Team manager</h3><p>Worker limit: ${data.workers}. The queue is ${data.paused ? "paused" : "open"} across all projects.</p></div>${button("pause", data.paused ? "Resume queue" : "Pause queue", data.paused ? "play" : "pause")}</div>`;
   if (!r)
     return (
       toolbar +
@@ -263,8 +270,8 @@ function manager() {
   };
   return (
     toolbar +
-    `<div class="runpick"><select id="runpick" aria-label="Choose run">${list.map((v, i) => `<option value="${v.id}" ${r.id === v.id ? "selected" : ""}>${v.jobs.some(busy) ? "Active · " : ""}${runLabel(v)} · ${area(v.scope)} · ${date(v.time)} · ${v.jobs.length} agent${v.jobs.length === 1 ? "" : "s"} · #${v.id.slice(0, 5)}</option>`).join("")}</select>
- ${remaining.length ? button("stopAll", "Stop run", "square", "btn danger", attr(remaining[0].id)) : button("brief", "Copy for T3", "copy", "btn", attr(r.id))}</div>
+    `<div class="runpick"><select id="runpick" aria-label="Choose run">${list.map((v, i) => `<option value="${v.id}" ${r.id === v.id ? "selected" : ""}>${activeRun(v) ? "Active · " : ""}${runLabel(v)} · ${esc(area(v.scope))} · ${date(v.time)} · ${v.jobs.length} agent${v.jobs.length === 1 ? "" : "s"} · #${v.id.slice(0, 5)}</option>`).join("")}</select>
+ ${activeRun(r) ? button("stopRun", "Stop run", "square", "btn danger", attr(r.id)) : button("brief", "Copy for T3", "copy", "btn", attr(r.id))}</div>
  ${summaryTiles([
    ["Completed", done.length + " / " + work.length],
    ["In progress", remaining.filter((j) => j.started).length],
@@ -273,12 +280,12 @@ function manager() {
  ])}
  ${runLogSummary(r)}
  ${r.mode === "agent" ? auditSummary(r) : ""}
- ${verification(r)}
+ <div data-verification="${r.id}">${verification(r)}</div>
  <div class="sectiontitle"><h2>Manager’s report</h2><small>${runLabel(r)}</small></div>
  ${scanStrip(work, r.id)}
  <div class="panel summary">
- ${r.mode === "deep" ? `<p class="engineList">${work.map((j) => engineName(j) + " · " + (doneWork(j) ? j.checked + " files checked" : skipped(j) ? "no matches" : j.status === "running" && j.progress ? j.progress.done + " / " + j.progress.total + " files" : j.status)).join("　·　")}</p>` : ""}
- <p>${remaining.length ? (data.paused ? "Pending assignments are paused." : "Tracking active assignments.") : "Run finished."} ${failed.length ? failed.length + " failed. Open the reports below for details. " : ""}${noWork.length ? noWork.length + " skipped. Open each assignment for details. " : ""}${attention ? attention + " critical or high priority findings to review." : done.length ? "No open critical or high findings in returned checks." : "No completed checks yet."} ${work.some((j) => j.status === "cancelled") ? "Some assignments were cancelled." : ""}</p>
+ ${r.mode === "deep" ? `<p class="engineList">${work.map((j) => engineName(j) + " · " + (doneWork(j) ? j.checked + " files checked" : skipped(j) ? "no matches" : j.status === "running" ? `<span class="deepMetric" data-progress="${j.id}">${j.progress ? j.progress.done + " / " + j.progress.total + " files" : j.status}</span>` : j.status)).join("　·　")}</p>` : ""}
+ <p>${remaining.length ? (data.paused ? "Pending assignments are paused." : "Tracking active assignments.") : activeRun(r) ? "Verification is " + r.verification.status + "." : "Run finished."} ${failed.length ? failed.length + " failed. Open the reports below for details. " : ""}${noWork.length ? noWork.length + " skipped. Open each assignment for details. " : ""}${attention ? attention + " critical or high priority findings to review." : done.length ? "No open critical or high findings in returned checks." : "No completed checks yet."} ${work.some((j) => j.status === "cancelled") ? "Some assignments were cancelled." : ""}</p>
  ${issues
    .slice(0, 4)
    .map(
@@ -288,7 +295,7 @@ function manager() {
    .join("")}
  ${issues.length > 4 ? button("priorities", "See all " + issues.length + " groups " + icon("arrow-right", 14), "", "more", attr(r.id)) : ""}
  </div>
- <div class="sectiontitle"><h2>Assignments</h2><small>${area(r.scope)}</small></div>
+ <div class="sectiontitle"><h2>Assignments</h2><small>${esc(area(r.scope))}</small></div>
  <div class="panel worklist"><div class="workrow rowLabels"><span>Specialist</span><span>Status</span><span>Work checked</span><span>Time</span></div>${[
    ...work,
  ]
@@ -296,7 +303,7 @@ function manager() {
    .map((j) => {
      const a = getAgent(j.agent);
      const metric = checkLabel(j);
-     return `<button class="workrow" data-act="details" data-id="${j.id}"><b>${bot(a, true)}${r.mode === "deep" ? engineName(j) : a.name}</b>${status(j)}<span>${metric}</span><small>${j.started ? `<time ${busy(j) ? 'data-clock="' + j.started + '"' : ""}>${esc(duration((j.ended ? Date.parse(j.ended) : Date.now()) - Date.parse(j.started)))}</time>` : "—"}</small>${icon("chevron-right", 15)}</button>`;
+     return `<button class="workrow" data-act="details" data-id="${j.id}"><b>${bot(a, true)}${r.mode === "deep" ? engineName(j) : a.name}</b>${status(j)}<span data-progress="${j.id}">${esc(metric)}</span><small>${j.started ? `<time ${busy(j) ? 'data-clock="' + j.started + '"' : ""}>${esc(elapsed(j))}</time>` : "—"}</small>${icon("chevron-right", 15)}</button>`;
    })
    .join("")}</div>`
   );
@@ -319,7 +326,7 @@ function humanResources() {
    ["Need review", review.length],
    ["Fired", removed.length],
  ])}
- <div class="filters">${["Team", "Need review", "Fired", "Activity"].map((tab) => button("staffTab", tab, "", "chip " + (staffTab === tab ? "chosen" : ""), attr(tab))).join("")}</div>
+ <div class="filters">${["Team", "Need review", "Fired", "Activity"].map((tab) => button("staffTab", tab, "", "chip " + (staffTab === tab ? "chosen" : ""), pressed(tab, staffTab === tab))).join("")}</div>
  ${
    staffTab === "Activity"
      ? logList(data.decisions)
@@ -339,19 +346,24 @@ function logList(list) {
   return `<div class="panel">${list.map((d) => `<div class="log"><b>${getAgent(d.agent)?.name || "HR"} · ${esc(d.action)}</b><small>${date(d.time)}</small><p>${esc(d.reason)}</p></div>`).join("")}</div>`;
 }
 
+function currentEmployment(t, j) {
+  return t.sinceSequence == null
+    ? !t.since || j.started >= t.since
+    : j.sequence > t.sinceSequence;
+}
 function employee(id) {
   const a = getAgent(id),
     t = score(id);
   const recent = data.runs
     .flatMap((r) =>
       r.jobs
-        .filter(
-          (j) =>
-            j.agent === id && j.ended && (!t.since || j.started >= t.since),
-        )
+        .filter((j) => j.agent === id && j.ended && currentEmployment(t, j))
         .map((j) => ({ ...j, run: r })),
     )
-    .sort((x, y) => y.ended.localeCompare(x.ended))
+    .sort(
+      (x, y) =>
+        (y.sequence || 0) - (x.sequence || 0) || y.ended.localeCompare(x.ended),
+    )
     .slice(0, 10);
   show(
     bot(a, true) + a.name,
@@ -367,7 +379,8 @@ function employee(id) {
 }
 function decision(id) {
   const a = getAgent(id),
-    rehire = fired(id);
+    rehire = fired(id),
+    revision = score(id).revision;
   show(
     (rehire ? "Rehire " : "Fire ") + a.name + "?",
     `<form id="decision">
@@ -384,6 +397,7 @@ function decision(id) {
     try {
       await post("employment", {
         agent: id,
+        revision,
         action: rehire ? "rehire" : "fire",
         reason: $("#reason").value,
       });
@@ -392,22 +406,22 @@ function decision(id) {
       toast(a.name + (rehire ? " rehired" : " fired"));
     } catch (err) {
       submit.disabled = false;
-      toast(err.message);
+      toast(err.message, submit);
     }
   };
 }
 function rating(j) {
   if (j.status !== "completed" || !j.checked) return "";
   const t = score(j.agent);
-  if (t.firedAt || (t.since && j.started < t.since))
+  if (t.firedAt || !currentEmployment(t, j))
     return "<p>Archived employment period.</p>";
-  return `<div class="rating"><b>Was this report useful?</b><div class="row">${button("rate", "Useful", "thumbs-up", "miniBtn " + (j.feedback === "useful" ? "chosen" : ""), attr(j.id) + ' data-rating="useful"')}${button("rate", "Needs rework", "thumbs-down", "miniBtn " + (j.feedback === "rework" ? "chosen" : ""), attr(j.id) + ' data-rating="rework"')}</div><small>Rework counts as one strike. ${data.autoFire ? "Three consecutive strikes trigger dismissal." : ""} Select again to clear.</small></div>`;
+  return `<div class="rating"><b>Was this report useful?</b><div class="row">${button("rate", "Useful", "thumbs-up", "miniBtn " + (j.feedback === "useful" ? "chosen" : ""), pressed(j.id, j.feedback === "useful") + ' data-rating="useful"')}${button("rate", "Needs rework", "thumbs-down", "miniBtn " + (j.feedback === "rework" ? "chosen" : ""), pressed(j.id, j.feedback === "rework") + ' data-rating="rework"')}</div><small>Rework counts as one strike. ${data.autoFire ? "Three consecutive strikes trigger dismissal." : ""} Select again to clear.</small></div>`;
 }
 function rules() {
   show(
     "HR scoring rules",
     `<h3>What counts as work?</h3><p>Each completed report with at least one check passes unless you mark it Needs rework. A clean scan earns full credit. The manager checks the file log against the reported count and byte total. You judge usefulness.</p>
- <h3>What counts as a strike?</h3><p>Marking a report Needs rework, a local check timing out after two minutes, or an invalid report. A pass breaks the streak. Cancelled jobs, service restarts, infrastructure errors, AI provider outages and empty assignments are excluded.</p>
+ <h3>What counts as a strike?</h3><p>A strike follows a Needs rework rating, a quick check timeout or a returned report that fails validation, including invalid JSON or unusable evidence. Provider timeouts and service failures do not count. A pass breaks the streak. Cancelled jobs, service restarts, infrastructure errors, AI provider outages and empty assignments are excluded.</p>
  <h3>Who can be fired?</h3><p>All specialists share the same policy. Scores use the last ten eligible reports per agent across all projects during the current employment period, in completion order. Rehiring resets the score. The manager and HR are built-in controls.</p>
  <p>Automatic dismissal is ${data.autoFire ? "on" : "off"}. When on, a new strike that brings the current streak to at least three stops that specialist’s work across all projects. Enabling the policy does not fire anyone retroactively. Reports and decisions remain in history.</p>`,
   );

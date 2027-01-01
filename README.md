@@ -40,7 +40,7 @@ The default sections are frontend, application and tests. To match your own repo
 
 Each file goes to the first section with a matching path. A path covers the file or folder it names and everything inside it. `*` matches within one folder name and `**` crosses folders. A section without `paths` takes all remaining files. Without such a section, unmatched files stay out of reviews. Use up to 20 sections with lowercase IDs. `icon` is optional and takes an icon name from `public/icons.svg`. The older `"layout": "platform"` preset, with site, portal, billing, admin, core and status areas, still works.
 
-**Languages.** AI audits read JavaScript, TypeScript, PHP, Python, Ruby, Go, Rust, Java, Kotlin, Swift, C#, C, C++, Objective-C, Scala, Dart, Elixir, Lua, shell and PowerShell scripts, HTML, CSS, Sass, Less, Vue, Svelte, Astro, Twig, ERB, SQL, Markdown, YAML, TOML, GraphQL and Protobuf files, plus common manifests such as `package.json`, `composer.json`, `requirements.txt`, `go.mod`, `Gemfile`, `pom.xml`, `build.gradle` and `Dockerfile`. Quick checks and the deep scan cover JavaScript, TypeScript, PHP, CSS, HTML, SQL and Markdown only.
+**Languages.** AI audits read JavaScript, TypeScript, PHP, Python, Ruby, Go, Rust, Java, Kotlin, Swift, C#, C, C++, Objective-C, Scala, Dart, Elixir, Lua, Perl, shell and PowerShell scripts, HTML, CSS, Sass, Less, Vue, Svelte, Astro, Twig, ERB, SQL, Markdown, YAML, TOML, GraphQL and Protobuf files, plus common manifests such as `package.json`, `composer.json`, `requirements.txt`, `go.mod`, `Gemfile`, `pom.xml`, `build.gradle` and `Dockerfile`. Quick checks are specialist-specific. They cover JavaScript, TypeScript, PHP, CSS, HTML, SQL and Markdown, with limited rules for Vue, Svelte and package manifests, plus file-size and repository metadata checks. Deep scan uses PHPStan for PHP and TypeScript and ESLint for JavaScript and TypeScript.
 
 Projects are configured locally. No T3 installation or AI account is needed for local checks.
 
@@ -70,7 +70,13 @@ Install and sign in to the CLIs you want to use. Restart AgentDesk after changin
 
 Native sessions have up to 120 local calls. The JSON method allows up to five batches of eight requests, followed by a final report, with a transcript cutoff around 60,000 characters. It can start up to six CLI processes per specialist. All audits have a 15-minute limit per specialist. The gateway limits source tools to listing, literal search and reading numbered lines. AgentDesk runs each CLI in a temporary directory. A CLI is still a local program with its own permissions, configuration, plugins, provider and retention policy. Use trusted installations and inspect those settings before sharing private work.
 
-Codex uses its local login and prefers an existing `~/.codex-chatgpt` profile. Set `AGENTDESK_CODEX_MODEL` to choose an available model. Other CLIs use their own configured model. To pick a model for one run, fill in **Model** and **Effort** under the AI CLI in the run form. From the terminal, add `--model` and `--effort`, for example `node control.mjs audit agentdesk all bugs --provider claude --model fable --effort max`. They apply to Codex and Claude Code, and the verification pass uses the same settings. Runs at `max` or `xhigh` effort get 30 minutes per specialist instead of 15. AgentDesk never silently retries a job through another provider. Public web research is opt-in for Codex audits only.
+Codex uses its local login and prefers an existing `~/.codex-chatgpt` profile. Set `AGENTDESK_CODEX_MODEL` to choose its default model. For Codex and Claude Code, **Model** and **Effort** apply to both AI modes and to verification. The CLI accepts the same options, for example `node control.mjs audit agentdesk all bugs --provider claude --model fable --effort max`. Other providers use their own configuration and reject overrides. AgentDesk never retries through a different provider. Public web research is opt-in for Codex audits only.
+
+| AI work | Default timeout | With `max` or `xhigh` effort |
+| --- | --- | --- |
+| Local checks + AI, per discussion | 4 minutes | 8 minutes |
+| AI audit, per specialist | 15 minutes | 30 minutes |
+| Verification, per batch | 15 minutes | 30 minutes |
 
 **Privacy and cost.** AI modes can send paths, instructions, findings and source text to the selected service. File exclusions and private-value filters are best effort. Web queries can reach other services. Each assignment can consume paid usage. Start with one specialist on code you may share. Use local modes to avoid AI usage.
 
@@ -118,11 +124,17 @@ Manager shows elapsed time, checked files, skipped work and findings for each ru
 
 ### Verification pass
 
-When an AI audit finishes, a verifier re-checks its findings in fresh sessions. For each report it reads the cited code again, looks for a guard, constraint or retry that would prevent the failure, and returns one verdict: confirmed, refuted or uncertain. It also links reports that share a root cause, so several specialists describing one defect count once. A verdict that cites a line the verifier never opened is lowered to uncertain. Refuted and duplicate reports are hidden from the totals and stay visible in each assignment.
+After an AI audit, the verifier reviews up to twelve reports per batch. It looks for guards, constraints and retries. Confirmed and refuted judgments require recorded reads covering both the original citation and the supporting citation. Missing reads lower the judgment to uncertain. Unanswered reports remain unverified. A recorded read cannot prove the reviewer followed the entire code path. Reproduce important findings with a test.
 
-Confirmed means a second reader followed the code path. It is not a reproduction, so write a test before treating a finding as proven. Turn the pass off with the **Verify findings afterwards** box, or run it on an earlier audit with `node control.mjs verify RUN_ID`. `node control.mjs verdicts RUN_ID confirmed` prints the result. Verification uses extra AI allowance, roughly one session per twelve findings.
+Duplicate links are evaluated within each batch. The same issue can still appear in separate batches. Refuted and duplicate reports stay available in each assignment.
 
-Two assignments can run at once. One AI audit and one deep scan may be active or queued at a time. Empty scopes are skipped. HR counts a completed report with checked work as a pass unless marked **Needs rework**. Three consecutive strikes can trigger automatic dismissal. Review the scoring rules in HR and disable this policy if preferred. Manager and HR use local rules.
+Verification uses extra AI allowance. Uncheck **Verify findings afterwards** to skip it. Use `node control.mjs verify RUN_ID` to retry and `node control.mjs verdicts RUN_ID confirmed` to inspect the result. One verification runs at a time. Pause blocks new starts. The overall limit is one hour. Completed batches can be reused on retry when the source snapshot, findings, scope and provider settings still match. A failed retry preserves previous verdicts.
+
+AgentDesk runs two assignments concurrently by default. Set `AGENTDESK_WORKERS` to a value from 1 to 16 before starting the server. One AI audit and one deep scan may be active or queued at a time. Empty sections are skipped. Security checks can examine repository-wide Git metadata for nonempty sections and whole-project runs, even without package manifests. In **Local checks + AI**, this can trigger a paid metadata review.
+
+The history keeps up to 100 finished runs plus active assignments and pending or running verifications. If a save fails, new dispatch pauses while the server retries. Restarting interrupts active work.
+
+HR counts a completed report with checked work as a pass unless marked **Needs rework**. Three consecutive strikes can trigger automatic dismissal. Review the scoring rules in HR and disable this policy if preferred. Manager and HR use local rules.
 
 ## Local operation and development
 

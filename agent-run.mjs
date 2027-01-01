@@ -4,13 +4,22 @@ import { parentPort, workerData } from "node:worker_threads";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { cliAudit, codexArgs, slow } from "./review.mjs";
+import {
+  cliAudit,
+  codexArgs,
+  codexTuning,
+  auditTimeout,
+  childExit,
+  model,
+  effort,
+  invalidReport,
+  tokenUsage,
+} from "./review.mjs";
 import { codexEnv, choose, discover } from "./providers.mjs";
 import { agents } from "./catalog.mjs";
 import { audit } from "./evidence.mjs";
 import { reader, snapshot, serveReader, tools } from "./agent-tools.mjs";
-export const model = process.env.AGENTDESK_CODEX_MODEL || "gpt-6.3-astra",
-  effort = "high";
+export { model, effort };
 
 const str = { type: "string" },
   array = (items) => ({ type: "array", items });
@@ -72,6 +81,18 @@ export function askAI(task, prompt, format, session, reads, signal, notify) {
     ? codex(task, session, reads, signal, notify, prompt, format)
     : cliAudit(provider, prompt, format, session.url, reads, signal);
 }
+export function codexExitError(provider, timedOut, code, diagnostic) {
+  const why = timedOut
+    ? auditTimeout(provider) / 60000 + " minute limit reached."
+    : /quota|usage limit|rate limit/i.test(diagnostic)
+      ? "Usage limit reached."
+      : /unauthorized|401|not logged in/i.test(diagnostic)
+        ? "Check the local Codex login."
+        : code === null
+          ? "Codex exited unexpectedly."
+          : "Check Codex CLI, model availability and connection.";
+  return Error("AI audit failed. " + why);
+}
 async function codex(
   task,
   session,
@@ -92,10 +113,7 @@ async function codex(
       ...provider.args,
       ...codexArgs(task.research),
       "--json",
-      "-m",
-      provider.model || model,
-      "--effort",
-      provider.effort || effort,
+      ...codexTuning(provider),
       "--output-schema",
       schemaFile,
       "-c",
@@ -113,10 +131,10 @@ async function codex(
       cwd: folder,
       env,
       windowsHide: true,
-      signal,
-      timeout: slow(provider) ? 1800000 : 900000,
     });
-    let diagnostic = "",
+    const timeout = AbortSignal.timeout(auditTimeout(provider));
+    let turnCompleted = false,
+      diagnostic = "",
       answer = "",
       usage,
       searches = 0;
@@ -130,7 +148,11 @@ async function codex(
         const event = JSON.parse(line);
         if (event.type === "error" || event.type === "turn.failed")
           diagnostic = (diagnostic + line).slice(-4000);
-        if (event.type === "turn.completed") usage = event.usage;
+        if (event.type === "turn.completed") {
+          turnCompleted = true;
+          usage = event.usage;
+        }
+        if (event.type === "turn.failed") turnCompleted = false;
         if (event.type !== "item.completed") return;
         const item = event.item;
         if (item.type === "web_search") {
@@ -150,31 +172,19 @@ async function codex(
           answer = item.text;
       } catch {}
     });
-    const finished = new Promise((resolve, reject) => {
-      child.once("error", () =>
-        reject(Error("Codex could not start or was cancelled.")),
-      );
-      child.once("close", resolve);
-    });
+    const finished = childExit(child, AbortSignal.any([signal, timeout]));
     child.stdin.end(prompt);
     const code = await finished;
-    if (code !== 0 || !answer || !usage) {
-      const why = /quota|usage limit|rate limit/i.test(diagnostic)
-        ? "Usage limit reached."
-        : /unauthorized|401|not logged in/i.test(diagnostic)
-          ? "Check the local Codex login."
-          : code === null
-            ? "15 minute limit reached."
-            : "Check Codex CLI, model availability and connection.";
-      throw Error("AI audit failed. " + why);
-    }
+    signal.throwIfAborted();
+    if (timeout.aborted || code !== 0 || !turnCompleted || !answer)
+      throw codexExitError(provider, timeout.aborted, code, diagnostic);
     let response;
     try {
       response = JSON.parse(answer);
     } catch {
-      throw Error("Codex returned invalid report JSON.");
+      throw invalidReport("Codex returned invalid report JSON.");
     }
-    return { response, usage, searches };
+    return { response, usage: tokenUsage(usage), searches };
   } finally {
     fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
   }
@@ -187,7 +197,9 @@ export function checkedReport(
   name = "Codex",
 ) {
   if (!ranges.size)
-    throw Error("AI returned without reading any source. No review credited.");
+    throw invalidReport(
+      "AI returned without reading any source. No review credited.",
+    );
   if (
     typeof response?.summary !== "string" ||
     !response.summary.trim() ||
@@ -201,7 +213,7 @@ export function checkedReport(
       (x) => typeof x === "string",
     )
   )
-    throw Error("Incomplete AI audit report.");
+    throw invalidReport("Incomplete AI audit report.");
   for (const f of response.findings) {
     if (
       !f ||
@@ -210,11 +222,13 @@ export function checkedReport(
         (x) => typeof x === "string" && x.trim(),
       ) ||
       !Number.isSafeInteger(f.line) ||
+      f.line < 1 ||
+      !available.has(f.file) ||
       !ranges
         .get(f.file)
         ?.some(([start, end]) => f.line >= start && f.line <= end)
     )
-      throw Error(
+      throw invalidReport(
         "Unverified citation. AI cited a line outside its recorded reads.",
       );
   }
@@ -300,7 +314,7 @@ export async function runAgent(task, signal, notify = () => {}, invoke) {
         task.research,
         provider.name,
       );
-      usage = res.usage;
+      usage = tokenUsage(res.usage);
       searches = res.searches;
     } finally {
       server.close();
@@ -351,6 +365,9 @@ if (parentPort && workerData?.mode === "agent") {
         parentPort.postMessage({ progress }),
       ),
     );
+  } catch (error) {
+    if (error.code !== "INVALID_REPORT") throw error;
+    parentPort.postMessage({ fault: "report", error: error.message });
   } finally {
     parentPort.close();
   }

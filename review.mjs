@@ -5,6 +5,15 @@ import os from "node:os";
 import { tools } from "./agent-tools.mjs";
 import { codexEnv } from "./providers.mjs";
 
+export const model = process.env.AGENTDESK_CODEX_MODEL || "gpt-6.3-astra",
+  effort = "high";
+export const codexTuning = (provider) => [
+  "-m",
+  provider.model || model,
+  "--effort",
+  provider.effort || effort,
+];
+
 export const codexArgs = (web = false) => [
   "exec",
   "--ignore-user-config",
@@ -28,7 +37,14 @@ export function invocation(provider, cwd, prompt, url) {
   const args = [...provider.args];
   const env = id === "codex" ? codexEnv() : { ...process.env };
   let input = prompt;
-  if (id === "codex") args.push(...codexArgs(), "--color", "never", "-");
+  if (id === "codex")
+    args.push(
+      ...codexArgs(),
+      ...codexTuning(provider),
+      "--color",
+      "never",
+      "-",
+    );
   if (id === "claude") {
     args.push(
       "-p",
@@ -111,44 +127,109 @@ export function invocation(provider, cwd, prompt, url) {
   }
   return { args, env, input };
 }
+export const invalidReport = (message) =>
+  Object.assign(Error(message), { code: "INVALID_REPORT" });
+const counter = (n) => Number.isSafeInteger(n) && n >= 0;
+export function tokenUsage(u) {
+  if (
+    !counter(u?.input_tokens) ||
+    !counter(u.output_tokens) ||
+    (u.cached_input_tokens !== undefined && !counter(u.cached_input_tokens))
+  )
+    return;
+  return {
+    input_tokens: u.input_tokens,
+    output_tokens: u.output_tokens,
+    ...(u.cached_input_tokens === undefined
+      ? {}
+      : { cached_input_tokens: u.cached_input_tokens }),
+  };
+}
+
+function hint(diagnostic) {
+  if (
+    /quota|rate[_ -]?limit|usage[_ -]?limit|too many requests|429/i.test(
+      diagnostic,
+    )
+  )
+    return "Usage limit reached.";
+  if (
+    /unauthorized|401|not logged in|authenticat|login required/i.test(
+      diagnostic,
+    )
+  )
+    return "Check the local CLI login.";
+  if (/network|connection|offline|timed? ?out/i.test(diagnostic))
+    return "Check the connection.";
+  return "Check CLI version, login, model and connection.";
+}
+function providerFailure(event) {
+  return Error("Provider reported an error. " + hint(JSON.stringify(event)));
+}
+
 export function decode(id, text) {
   if (id === "claude" || id === "cursor") {
     const event = JSON.parse(text);
-    if (
-      event.is_error ||
-      event.type === "error" ||
-      typeof event.result !== "string"
-    )
-      throw Error();
-    let usage;
+    if (event?.is_error || event?.type === "error" || event?.error)
+      throw providerFailure(event);
+    if (typeof event?.result !== "string") throw SyntaxError("Missing result.");
     const u = event.usage;
-    if (
-      Number.isSafeInteger(u?.input_tokens) &&
-      Number.isSafeInteger(u.output_tokens)
-    ) {
-      const cached = Number(u.cache_read_input_tokens) || 0;
-      usage = {
-        input_tokens:
-          u.input_tokens +
-          cached +
-          (Number(u.cache_creation_input_tokens) || 0),
-        cached_input_tokens: cached,
-        output_tokens: u.output_tokens,
-      };
-    }
+    const cached = u?.cache_read_input_tokens ?? 0,
+      created = u?.cache_creation_input_tokens ?? 0;
+    const usage =
+      tokenUsage(u) && counter(cached) && counter(created)
+        ? tokenUsage({
+            input_tokens: u.input_tokens + cached + created,
+            cached_input_tokens: cached,
+            output_tokens: u.output_tokens,
+          })
+        : undefined;
     return { answer: event.result, usage };
   }
   if (id === "opencode") {
     let answer = "";
     for (const line of text.trim().split(/\r?\n/)) {
       const e = JSON.parse(line);
-      if (e.type === "error") throw Error();
-      if (e.type === "text" && typeof e.part?.text === "string")
+      if (e?.type === "error") throw providerFailure(e);
+      if (e?.type === "text" && typeof e.part?.text === "string")
         answer = e.part.text;
     }
     return { answer };
   }
   return { answer: text.trim() };
+}
+
+// Bound the wait even if the provider ignores SIGTERM or leaves stdio open.
+export function childExit(child, signal) {
+  return new Promise((resolve) => {
+    let force,
+      fallback,
+      failed = false;
+    const finish = (code) => {
+      clearTimeout(force);
+      clearTimeout(fallback);
+      signal.removeEventListener("abort", stop);
+      child.removeListener("close", finish);
+      resolve(failed ? null : code);
+    };
+    const stop = () => {
+      force = setTimeout(() => {
+        child.kill("SIGKILL");
+        fallback = setTimeout(() => {
+          for (const pipe of child.stdio) pipe?.destroy();
+          child.unref();
+          finish(null);
+        }, 1000);
+      }, 1000);
+      child.kill("SIGTERM");
+    };
+    child.on("error", () => {
+      failed = true;
+    });
+    child.once("close", finish);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
 }
 
 export async function request(provider, prompt, signal, url) {
@@ -160,52 +241,55 @@ export async function request(provider, prompt, signal, url) {
       cwd,
       env,
       windowsHide: true,
-      signal,
       shell: false,
     });
+    const overflow = new AbortController();
     let text = "",
-      diagnostic = "",
-      failed = false;
+      diagnostic = "";
     child.stdout.setEncoding("utf8").on("data", (chunk) => {
-      if (failed) return;
+      if (overflow.signal.aborted) return;
       text += chunk;
       if (text.length > 8_000_000) {
-        failed = true;
-        child.kill();
+        overflow.abort();
       }
     });
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       diagnostic = (diagnostic + chunk).slice(-4000);
     });
     child.stdin.on("error", () => {});
-    const done = new Promise((resolve) => {
-      child.on("error", () => {
-        failed = true;
-      });
-      child.once("close", resolve);
-    });
+    const done = childExit(child, AbortSignal.any([signal, overflow.signal]));
     child.stdin.end(input);
     const code = await done;
     signal.throwIfAborted();
-    if (!failed && code === 0) {
+    if (overflow.signal.aborted) throw Error("CLI output exceeded size limit.");
+    if (text.trim()) {
       try {
         const result = decode(provider.id, text);
-        if (result.answer.trim()) return result;
-      } catch {}
+        if (code === 0 && result.answer.trim()) return result;
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        if (code === 0)
+          throw Error(
+            provider.name +
+              " returned malformed CLI output. " +
+              hint(diagnostic),
+          );
+      }
     }
-    const hint = /quota|rate limit|usage limit/i.test(diagnostic)
-      ? "Usage limit reached."
-      : "Check CLI version, login, model and connection.";
-    throw Error(provider.name + " returned no usable response. " + hint);
+    throw Error(
+      provider.name + " returned no usable response. " + hint(diagnostic),
+    );
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
   }
 }
+export const reviewTimeout = (provider) => (slow(provider) ? 480000 : 240000);
+export const auditTimeout = (provider) => (slow(provider) ? 1800000 : 900000);
 export async function review(prompt, signal, provider) {
   const result = await request(
     provider,
     prompt,
-    AbortSignal.any([signal, AbortSignal.timeout(240000)]),
+    AbortSignal.any([signal, AbortSignal.timeout(reviewTimeout(provider))]),
   );
   return result.answer.trim().slice(0, 20000);
 }
@@ -219,7 +303,7 @@ function parse(text) {
         .replace(/\s*```$/, ""),
     );
   } catch {
-    throw Error("AI CLI returned invalid JSON. No review credited.");
+    throw invalidReport("AI CLI returned invalid JSON. No review credited.");
   }
 }
 
@@ -236,7 +320,7 @@ export async function cliAudit(
   // The highest effort settings read more slowly, so they get twice the time.
   const deadline = AbortSignal.any([
     signal,
-    AbortSignal.timeout(slow(provider) ? 1800000 : 900000),
+    AbortSignal.timeout(auditTimeout(provider)),
   ]);
   const format =
     "\nReply with only a JSON object matching this JSON Schema, without Markdown or surrounding commentary.\n" +
@@ -280,14 +364,16 @@ export async function cliAudit(
       !obj.calls.length ||
       obj.calls.length > 8
     )
-      throw Error("Invalid or excessive AI read requests. No review credited.");
+      throw invalidReport(
+        "Invalid or excessive AI read requests. No review credited.",
+      );
     for (const call of obj.calls) {
-      const { name, arguments: args } = call;
+      const { name, arguments: args } = call ?? {};
       if (
         !tools.some((t) => t.name === name) ||
         JSON.stringify(call).length > 2048
       )
-        throw Error("Unsupported AI tool request.");
+        throw invalidReport("Unsupported AI tool request.");
       let response;
       try {
         response = reads.call(name, args);

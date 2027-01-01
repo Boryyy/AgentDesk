@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { parentPort, workerData } from "node:worker_threads";
 import { askAI } from "./agent-run.mjs";
+import { tokenUsage } from "./review.mjs";
 import { reader, snapshot, serveReader } from "./agent-tools.mjs";
 
 const str = { type: "string" },
@@ -96,8 +98,19 @@ export function promptFor(batch, total) {
 // that cites a line the verifier never opened cannot stand.
 export function settle(response, batch, ranges) {
   const answers = Array.isArray(response?.verdicts) ? response.verdicts : [];
+  const byId = new Map();
+  for (const answer of answers) {
+    if (!Number.isSafeInteger(answer?.id)) continue;
+    byId.set(answer.id, byId.has(answer.id) ? null : answer);
+  }
+  const opened = ({ file, line }) =>
+    typeof file === "string" &&
+    file.trim().length > 0 &&
+    Number.isSafeInteger(line) &&
+    line > 0 &&
+    ranges.get(file)?.some(([start, end]) => line >= start && line <= end);
   return batch.map((f, i) => {
-    const a = answers.find((x) => x?.id === i + 1);
+    const a = byId.get(i + 1);
     if (
       !a ||
       !verdicts.includes(a.verdict) ||
@@ -110,17 +123,19 @@ export function settle(response, batch, ranges) {
         reason: "The verifier returned no usable verdict for this finding.",
         same: null,
       };
-    const read = ranges
-      .get(a.file)
-      ?.some(([start, end]) => a.line >= start && a.line <= end);
+    const read = opened(f) && opened(a);
     const lowered = a.verdict !== "uncertain" && !read;
-    const other = batch[a.same_as - 1];
+    const other =
+      read &&
+      Number.isSafeInteger(a.same_as) &&
+      a.same_as > 0 &&
+      batch[a.same_as - 1];
     return {
       key: f.key,
       verdict: lowered ? "uncertain" : a.verdict,
       reason:
         (lowered
-          ? "Lowered to uncertain: the verifier cited a line it did not open. "
+          ? "Lowered to uncertain: the verifier did not open both the original and supporting lines. "
           : "") + a.reason.trim().slice(0, 1200),
       level: levels.includes(a.level) ? a.level : tier(f.level),
       ...(read ? { file: a.file, line: a.line } : {}),
@@ -136,8 +151,18 @@ export function groups(settled, findings) {
     while (parent.get(k) !== k) k = parent.get(k);
     return k;
   };
-  for (const s of settled)
-    if (s.same && parent.has(s.same)) parent.set(find(s.key), find(s.same));
+  const results = new Map(settled.map((s) => [s.key, s]));
+  for (const s of settled) {
+    const target = results.get(s.same);
+    // A duplicate relationship never lends evidence to another claim.
+    if (
+      s.file &&
+      target?.file &&
+      s.verdict === target.verdict &&
+      s.verdict !== "unverified"
+    )
+      parent.set(find(s.key), find(target.key));
+  }
   const byKey = new Map(findings.map((f) => [f.key, f]));
   const sets = new Map();
   for (const s of settled) {
@@ -161,7 +186,6 @@ export function groups(settled, findings) {
           ? { ...rest, lead: true, copies: members.length - 1 }
           : {
               ...rest,
-              verdict: lead.verdict,
               lead: false,
               of: lead.key,
               ofTitle: byKey.get(lead.key)?.title,
@@ -206,22 +230,80 @@ export async function verifyRun(
       same: null,
     }));
   const batches = pack(reachable);
+  const { checkpoint, ...input } = task;
+  const provider = task.provider || {};
+  // Any change in the source context can affect a verdict, even on another file.
+  const hash = createHash("sha256").update(
+    JSON.stringify([
+      "verify-v1",
+      task.project.root,
+      task.scope,
+      provider.id,
+      provider.model,
+      provider.effort,
+      task.findings,
+    ]),
+  );
+  for (const file of [...available.keys()].sort()) {
+    hash.update(
+      JSON.stringify([
+        file,
+        createHash("sha256").update(available.get(file).content).digest("hex"),
+      ]),
+    );
+  }
+  const version = hash.digest("hex");
+  const completed = new Map();
   let done = 0,
     failed = 0,
     calls = 0,
     lines = 0,
     next = 0;
   const usage = { input_tokens: 0, output_tokens: 0 };
-  notify({ done, total: batches.length });
+  function record(entry) {
+    done++;
+    settled.push(...entry.items);
+    calls += entry.calls;
+    lines += entry.lines;
+    usage.input_tokens += entry.usage?.input_tokens ?? 0;
+    usage.output_tokens += entry.usage?.output_tokens ?? 0;
+    if (entry.items.every((s) => s.verdict !== "unverified"))
+      completed.set(entry.index, entry);
+  }
+  if (checkpoint?.version === version && Array.isArray(checkpoint.batches)) {
+    for (const entry of checkpoint.batches) {
+      const batch = batches[entry?.index];
+      if (
+        batch &&
+        !completed.has(entry.index) &&
+        Array.isArray(entry.items) &&
+        entry.items.length === batch.length &&
+        entry.items.every(
+          (item, i) =>
+            item?.key === batch[i].key && verdicts.includes(item.verdict),
+        )
+      )
+        record(entry);
+    }
+  }
+  const update = () =>
+    notify(
+      { done, total: batches.length },
+      { version, batches: [...completed.values()] },
+    );
+  update();
   async function work() {
-    while (next < batches.length) {
-      const batch = batches[next++];
-      signal.throwIfAborted();
+    while (next < batches.length && !signal.aborted) {
+      const index = next++;
+      if (completed.has(index)) continue;
+      const batch = batches[index];
       const reads = reader(available);
-      const server = await serveReader(reads);
+      let server, items, tokens;
       try {
+        server = await serveReader(reads);
+        signal.throwIfAborted();
         const res = await invoke(
-          { ...task, total: available.size, research: false },
+          { ...input, total: available.size, research: false },
           promptFor(batch, available.size),
           schema,
           server,
@@ -229,31 +311,46 @@ export async function verifyRun(
           signal,
           () => {},
         );
-        settled.push(...settle(res.response, batch, reads.ranges));
-        usage.input_tokens += res.usage?.input_tokens || 0;
-        usage.output_tokens += res.usage?.output_tokens || 0;
+        items = settle(res.response, batch, reads.ranges);
+        tokens = tokenUsage(res.usage);
       } catch (e) {
-        if (signal.aborted) throw e;
+        if (signal.aborted) return;
         failed++;
-        settled.push(
-          ...batch.map((f) => ({
-            key: f.key,
-            verdict: "unverified",
-            reason:
-              "The verifier session failed. " + String(e.message).slice(0, 200),
-            same: null,
-          })),
-        );
+        items = batch.map((f) => ({
+          key: f.key,
+          verdict: "unverified",
+          reason:
+            "The verifier session failed. " + String(e.message).slice(0, 200),
+          same: null,
+        }));
       } finally {
-        server.close();
+        server?.close();
       }
-      calls += reads.activity.length;
+      let count = 0;
       for (const list of reads.ranges.values())
-        for (const [start, end] of list) lines += end - start + 1;
-      notify({ done: ++done, total: batches.length });
+        for (const [start, end] of list) count += end - start + 1;
+      record({
+        index,
+        items,
+        calls: reads.activity.length,
+        lines: count,
+        usage: tokens,
+      });
+      update();
     }
   }
   await Promise.all([work(), work()]);
+  if (signal.aborted) {
+    const seen = new Set(settled.map((s) => s.key));
+    for (const f of reachable)
+      if (!seen.has(f.key))
+        settled.push({
+          key: f.key,
+          verdict: "unverified",
+          reason: "Verification interrupted. Retry to finish this batch.",
+          same: null,
+        });
+  }
   return {
     ...groups(settled, task.findings),
     sessions: batches.length,
@@ -268,8 +365,11 @@ if (parentPort && workerData?.mode === "verify") {
   parentPort.on("message", () => controller.abort());
   try {
     parentPort.postMessage({
-      result: await verifyRun(workerData, controller.signal, (progress) =>
-        parentPort.postMessage({ progress }),
+      result: await verifyRun(
+        workerData,
+        controller.signal,
+        (progress, checkpoint) =>
+          parentPort.postMessage({ progress, checkpoint }),
       ),
     });
   } finally {

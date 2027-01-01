@@ -64,6 +64,12 @@ test("PHP engine reads across files, groups duplicate calls and detects a broken
     "view.php": "<?php (new One())->absent();",
     "other.php": "<?php (new One())->absent();",
   });
+  const parse = JSON.parse;
+  let reports = 0;
+  t.mock.method(JSON, "parse", (text, ...args) => {
+    if (typeof text === "string" && text.startsWith('{"totals":')) reports++;
+    return parse(text, ...args);
+  });
   const r = await analyzePHP(
     inv,
     "all",
@@ -71,6 +77,11 @@ test("PHP engine reads across files, groups duplicate calls and detects a broken
     new AbortController().signal,
   );
   validateReport(r);
+  assert.equal(
+    reports,
+    2,
+    "one JSON parse for the initial pass and one for syntax recovery",
+  );
   assert.equal(r.checked, 4);
   assert.deepEqual(r.findings.map((x) => x.level).sort(), ["critical", "high"]);
   assert.match(

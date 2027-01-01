@@ -1,8 +1,14 @@
 function elapsed(j) {
+  if (j.interrupted) return "Unknown after restart";
   if (!j.started) return "—";
   return duration(
     (j.ended ? Date.parse(j.ended) : Date.now()) - Date.parse(j.started),
   );
+}
+function clock(j) {
+  return j.started && !j.ended && busy(j)
+    ? `<time data-clock="${esc(j.started)}">${esc(elapsed(j))}</time>`
+    : esc(elapsed(j));
 }
 const bytes = (n) =>
   n < 1024
@@ -61,7 +67,11 @@ function runLogSummary(r) {
     finished.length === r.jobs.length
       ? Math.max(...finished.map((j) => Date.parse(j.ended)))
       : Date.now();
-  const timed = first.length ? duration(end - Math.min(...first)) : "Waiting";
+  const timed = finished.some((j) => j.interrupted)
+    ? "Interrupted"
+    : first.length
+      ? duration(end - Math.min(...first))
+      : "Waiting";
   const shown = r.jobs.filter((j) => j.comparison);
   const added = shown.reduce((n, j) => n + j.comparison.added.length, 0);
   const removed = shown.reduce((n, j) => n + j.comparison.removed, 0);
@@ -79,7 +89,7 @@ function runLogSummary(r) {
           : "Local rule checks";
   return `<section class="runEvidence"><div class="proofTop"><div><b>${icon("clock-3", 16)} <time ${finished.length !== r.jobs.length && first.length ? 'data-clock="' + new Date(Math.min(...first)).toISOString() + '"' : ""}>${esc(timed)}</time></b><span>${title}</span></div>
  ${logs.length ? button("downloadRun", "Export log", "download", "miniBtn", attr(r.id)) : "<small>" + (first.length === finished.length && finished.length === r.jobs.length ? "Historical counts only" : "Awaiting results") + "</small>"}</div>
- <div class="rail" aria-label="Assignment status">${r.jobs.map((j) => `<button title="${getAgent(j.agent).name} · ${esc(checkLabel(j))} · ${esc(elapsed(j))}" aria-label="${getAgent(j.agent).name} details" data-act="details" data-id="${j.id}" class="${skipped(j) ? "skip" : j.status}"></button>`).join("")}</div>
+ <div class="rail" aria-label="Assignment status">${r.jobs.map((j) => `<button title="${getAgent(j.agent).name} · ${esc(checkLabel(j))} · ${esc(elapsed(j))}" aria-label="${getAgent(j.agent).name} details" data-act="details" data-id="${j.id}" data-progress="${j.id}" class="railMetric ${skipped(j) ? "skip" : j.status}"></button>`).join("")}</div>
  <div class="proofFoot"><span>${logs.length ? logs.length + " file logs" : "No file logs"} · ${qty} skipped · ${r.jobs.filter((j) => j.status === "cancelled").length} cancelled${hidden ? " · " + hidden + " excluded inputs" : ""}</span>
  ${shown.length ? button("changes", added + " new · " + removed + " no longer reported · " + shown.length + "/" + r.jobs.length + " compared", "git-branch", "more", attr(r.id)) : ""}</div></section>`;
 }
@@ -87,7 +97,7 @@ function proofPanel(j) {
   if (!j.started) return "";
   const e = j.evidence;
   const queue = Date.parse(j.started) - Date.parse(j.run.time);
-  const timing = `<small>Queue ${esc(duration(queue))} · ${j.ended ? "Duration" : "Elapsed"} ${esc(elapsed(j))}</small>`;
+  const timing = `<small>Queue ${esc(duration(queue))} · ${j.ended ? "Duration" : "Elapsed"} ${clock(j)}</small>`;
   if (!e)
     return `<div class="proofMeta">${timing}${!busy(j) ? "<p>Only the original status and totals were saved. No file log is available.</p>" : ""}</div>`;
   const suppressed = Object.entries(e.disabled || {}).sort(
@@ -131,6 +141,7 @@ async function downloadRun(r) {
   }
   download("AgentDesk-" + r.id + ".json", {
     project: data.projects.find((p) => p.id === r.project)?.name,
+    root: r.root,
     run: r.id,
     scope: r.scope,
     mode: r.mode,
@@ -173,31 +184,40 @@ async function filesView(j) {
  <div class="proofFoot"><span id="matchCount"></span>${button("downloadRun", "Export run log", "download", "miniBtn", attr(j.run.id))}</div><div id="fileRows"></div>`,
     true,
   );
-  const search = $("#fileQuery");
+  const search = $("#fileQuery"),
+    unread = $("#unreadOnly");
+  for (const row of rows) row.searchPath = row.path.toLowerCase();
   function display() {
+    const query = search.value.trim().toLowerCase(),
+      unreadOnly = unread?.checked;
     const matches = rows.filter(
       (x) =>
-        (!$("#unreadOnly")?.checked || x.action === "No line reads") &&
-        x.path.toLowerCase().includes(search.value.trim().toLowerCase()),
+        (!unreadOnly || x.action === "No line reads") &&
+        x.searchPath.includes(query),
     );
     $("#matchCount").textContent =
       matches.length + " of " + rows.length + " entries";
-    $("#fileRows").innerHTML =
-      matches
-        .map(
-          (x) =>
-            `<div class="fileRow"><code>${esc(x.path)}</code><small>${esc(x.action)}${x.bytes != null ? " · " + bytes(x.bytes) : ""}${counts.has(x.path) ? " · " + counts.get(x.path) + (counts.get(x.path) === 1 ? " finding" : " findings") : ""}</small></div>`,
-        )
-        .join("") ||
-      empty(
-        rows.length
-          ? "No matching paths."
-          : "No eligible inputs for this assignment.",
-      );
+    $("#fileRows").innerHTML = paged(
+      "files",
+      matches,
+      (slice) =>
+        slice
+          .map(
+            (x) =>
+              `<div class="fileRow"><code>${esc(x.path)}</code><small>${esc(x.action)}${x.bytes != null ? " · " + bytes(x.bytes) : ""}${counts.has(x.path) ? " · " + counts.get(x.path) + (counts.get(x.path) === 1 ? " finding" : " findings") : ""}</small></div>`,
+          )
+          .join("") ||
+        empty(
+          rows.length
+            ? "No matching paths."
+            : "No eligible inputs for this assignment.",
+        ),
+      [j.id, query, unreadOnly].join(":"),
+    );
   }
   display();
   search.oninput = display;
-  if ($("#unreadOnly")) $("#unreadOnly").onchange = display;
+  if (unread) unread.onchange = display;
   search.focus();
 }
 function showChanges(r) {
@@ -287,7 +307,7 @@ function auditSummary(r) {
           '"><b>' +
           getAgent(j.agent).name +
           "</b>" +
-          agentActivity(j) +
+          `<div class="activity" data-progress="${j.id}">${agentActivity(j)}</div>` +
           "</button>",
       )
       .join("") +
