@@ -304,6 +304,14 @@ export const agents = [
       "Review environment variables, feature flags and defaults: settings read without a fallback, values that differ between code and documentation, flags that leave half a feature on and behavior that only works in development. Never quote secret values.",
       "Product",
     ],
+    [
+      "critical",
+      "Critical Paths",
+      "lock-keyhole",
+      "Full-depth review of sign-in, permissions, money and data loss",
+      "Review the code where a mistake costs the most: sign-in and sessions, permission and ownership checks, payments and balances, deletion, exports, uploads and migrations.",
+      "Critical",
+    ],
   ].map(([id, name, icon, desc, brief, group], i) => ({
     id,
     name,
@@ -316,6 +324,16 @@ export const agents = [
   })),
 ];
 for (const a of agents) a.group ??= "Core";
+// Critical Paths ignores the run's model and effort. It always uses this
+// setting, written as provider:model:effort.
+export function criticalPin() {
+  const [provider = "codex", model = "gpt-6.3-astra", effort = "xhigh"] = (
+    process.env.AGENTDESK_CRITICAL || ""
+  )
+    .split(":")
+    .map((x) => x.trim() || undefined);
+  return { provider, model, effort };
+}
 const sections = [
   ["site", "Website", "globe"],
   ["portal", "Client portal", "smartphone"],
@@ -376,7 +394,24 @@ const customArea = (p, f) =>
   p.sections.find(
     (s) => !s.paths?.length || s.paths.some((pattern) => glob(pattern).test(f)),
   )?.id;
+const pathList = (list) =>
+  Array.isArray(list) &&
+  list.length <= 50 &&
+  list.every(
+    (x) =>
+      typeof x === "string" &&
+      x.trim() &&
+      x.length <= 200 &&
+      !x.includes("\\") &&
+      !x.split("/").includes(".."),
+  );
+export const matches = (patterns, f) =>
+  patterns.some((pattern) => glob(pattern).test(f));
 export function checkSections(p) {
+  if (p.critical !== undefined && !(pathList(p.critical) && p.critical.length))
+    throw Error(
+      `Invalid critical paths for project ${p.id}: give 1 to 50 relative paths with forward slashes.`,
+    );
   if (p.sections === undefined) return;
   const fail = (why) => {
     throw Error(`Invalid sections for project ${p.id}: ${why}`);

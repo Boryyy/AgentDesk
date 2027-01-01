@@ -105,13 +105,17 @@ export function snapshot({ project, scope, id }) {
   }
   return { available, skipped };
 }
-export function reader(available, notify = () => {}) {
+export function reader(
+  available,
+  notify = () => {},
+  budget = { calls: 120, chars: 300000 },
+) {
   const ranges = new Map(),
     activity = [];
   let chars = 0,
     calls = 0;
   function call(name, args = {}) {
-    if (++calls > 120 || chars >= 300000)
+    if (++calls > budget.calls || chars >= budget.chars)
       throw Error("Tool budget reached. Finish with documented limits.");
     const page =
       Number.isSafeInteger(args.page) && args.page > 0 ? args.page : 1;

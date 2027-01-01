@@ -93,7 +93,7 @@ const cases = {
 };
 test("AI-only specialists stay out of local checks", () => {
   const ai = agents.filter((a) => a.ai);
-  assert.equal(ai.length, 12);
+  assert.equal(ai.length, 13);
   assert.equal(new Set(agents.map((a) => a.id)).size, agents.length);
   for (const a of ai) {
     assert.ok(!cases[a.id]);

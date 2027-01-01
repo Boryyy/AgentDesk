@@ -6,7 +6,7 @@ import { verify, comparison } from "./evidence.mjs";
 import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { dataDir, discover, choose, publicProviders } from "./providers.mjs";
-import { areas, agents, git, checkSections } from "./catalog.mjs";
+import { areas, agents, git, checkSections, criticalPin } from "./catalog.mjs";
 // Lets a later verification say whether the code moved on after the audit.
 function commitOf(root) {
   try {
@@ -374,18 +374,27 @@ async function execute(run, job, signal) {
   try {
     changed();
     scheduleFlush();
+    // Critical Paths always uses its own provider, model and effort.
+    const pinned =
+      run.mode === "agent" && job.agent === "critical" ? criticalPin() : null;
     const workerData = {
       project: projects.find((p) => p.id === run.project),
       scope: run.scope,
       mode: run.mode,
       research: run.research,
-      provider: run.provider
+      provider: pinned
         ? {
-            ...choose(providers, run.provider, run.research),
-            model: run.model,
-            effort: run.effort,
+            ...choose(providers, pinned.provider),
+            model: pinned.model,
+            effort: pinned.effort,
           }
-        : undefined,
+        : run.provider
+          ? {
+              ...choose(providers, run.provider, run.research),
+              model: run.model,
+              effort: run.effort,
+            }
+          : undefined,
       brief: run.brief,
       id: job.agent,
       track: true,
@@ -397,11 +406,13 @@ async function execute(run, job, signal) {
     const result = await new Promise((resolve, reject) => {
       const worker = new Worker(
         new URL(
-          run.mode === "agent"
-            ? "./agent-run.mjs"
-            : run.mode === "deep"
-              ? "./deep.mjs"
-              : "./check.mjs",
+          pinned
+            ? "./critical.mjs"
+            : run.mode === "agent"
+              ? "./agent-run.mjs"
+              : run.mode === "deep"
+                ? "./deep.mjs"
+                : "./check.mjs",
           import.meta.url,
         ),
         {
@@ -422,11 +433,13 @@ async function execute(run, job, signal) {
           if (!["agent", "deep"].includes(run.mode)) job.fault = "timeout";
           stop();
         },
-        ["agent", "deep"].includes(run.mode)
-          ? slow(run)
-            ? 1830000
-            : 930000
-          : 120000,
+        pinned
+          ? 14400000
+          : ["agent", "deep"].includes(run.mode)
+            ? slow(run)
+              ? 1830000
+              : 930000
+            : 120000,
       );
       worker.once("error", reject);
       worker.on("message", (msg) => {

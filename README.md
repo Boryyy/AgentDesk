@@ -1,6 +1,6 @@
 # AgentDesk
 
-AgentDesk is a local review panel for software projects. Choose a checkout, a section and one or more of 32 specialists. Twenty have local checks. Twelve cover business logic, data and product behavior and run in AI audit mode only. The manager tracks work, priorities and evidence. The HR panel tracks feedback, disables assignments and lets you rehire specialists. Use the dashboard or run commands from a terminal such as T3.
+AgentDesk is a local review panel for software projects. Choose a checkout, a section and one or more of 33 specialists. Twenty have local checks. Thirteen run in AI audit mode only: twelve cover business logic, data and product behavior, and Critical Paths reviews the riskiest code at full depth. The manager tracks work, priorities and evidence. The HR panel tracks feedback, disables assignments and lets you rehire specialists. Use the dashboard or run commands from a terminal such as T3.
 
 ## Get started
 
@@ -135,6 +135,23 @@ AgentDesk runs two assignments concurrently by default. Set `AGENTDESK_WORKERS` 
 The history keeps up to 100 finished runs plus active assignments and pending or running verifications. If a save fails, new dispatch pauses while the server retries. Restarting interrupts active work.
 
 HR counts a completed report with checked work as a pass unless marked **Needs rework**. Three consecutive strikes can trigger automatic dismissal. Review the scoring rules in HR and disable this policy if preferred. Manager and HR use local rules.
+
+### Critical Paths
+
+One specialist always works at full depth, whatever model and effort the run uses. Critical Paths reviews the code where a mistake costs the most: sign-in and sessions, permission and ownership checks, payments, deletion, exports, uploads and migrations.
+
+- It divides the chosen files into units of up to 8 files, at most 12 units a run.
+- Two independent reviewers read each unit completely. One follows each input to the operation it reaches. The other asks for each check that must exist.
+- It then searches the rest of the code for the root cause of up to 6 of the gravest findings.
+- Reports of the same place are merged, and a place that two reviewers found on their own is marked.
+
+By default it picks files by what their paths name. To choose them yourself, add a `critical` list to the project in `projects.json`, with the same path patterns as sections:
+
+```json
+{ "id": "shop", "name": "Shop", "root": "../shop", "critical": ["src/auth", "src/billing", "**/*.sql"] }
+```
+
+It runs on Codex with `gpt-6.3-astra` at `xhigh` effort. Set `AGENTDESK_CRITICAL` to `provider:model:effort`, for example `claude:fable:max`, to change that. A run can take up to 30 sessions and several hours of allowance, so select it on purpose. The report names the files that did not fit. Findings are claims from reading the code, and no code runs: confirm them before you act.
 
 ## Local operation and development
 

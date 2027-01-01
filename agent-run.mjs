@@ -29,7 +29,7 @@ const obj = (properties) => ({
   required: Object.keys(properties),
   additionalProperties: false,
 });
-const schema = obj({
+export const schema = obj({
   summary: str,
   limitations: str,
   tests: array(str),
@@ -356,7 +356,12 @@ export async function runAgent(task, signal, notify = () => {}, invoke) {
   );
   return { ...report, checked: items.length, ...logs };
 }
-if (parentPort && workerData?.mode === "agent") {
+// Critical Paths has its own worker entry in critical.mjs.
+if (
+  parentPort &&
+  workerData?.mode === "agent" &&
+  workerData.id !== "critical"
+) {
   const controller = new AbortController();
   parentPort.on("message", () => controller.abort());
   try {
