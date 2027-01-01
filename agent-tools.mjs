@@ -65,6 +65,13 @@ export function snapshot({ project, scope, id }) {
     )
       continue;
     if (id === "schema" && !/\.sql$/i.test(f)) continue;
+    if (
+      id?.startsWith("flutter") &&
+      !/\.dart$|(?:^|\/)(?:pubspec\.yaml|analysis_options\.yaml|AndroidManifest\.xml|Info\.plist|build\.gradle(?:\.kts)?|Podfile)$/i.test(
+        f,
+      )
+    )
+      continue;
     const omit = (reason) => skipped.push({ path: f, reason });
     if (size > 2000000) {
       omit("Over 2 MB");

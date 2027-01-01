@@ -312,6 +312,38 @@ export const agents = [
       "Review the code where a mistake costs the most: sign-in and sessions, permission and ownership checks, payments and balances, deletion, exports, uploads and migrations.",
       "Critical",
     ],
+    [
+      "cve",
+      "Known Vulnerabilities",
+      "radar",
+      "Published advisories for the exact versions you lock",
+      "Look up the locked dependency versions in the public OSV advisory database, then check in the code whether each affected package and feature is really used.",
+      "Critical",
+    ],
+    [
+      "flutterstate",
+      "Flutter State & Lifecycle",
+      "refresh-cw",
+      "State, async gaps and disposal in Dart code",
+      "Review Flutter state and lifecycle: setState or context used after an await or after dispose, controllers, streams, timers and listeners that are never disposed or cancelled, futures created inside build, state that is lost on rebuild or navigation, and providers, blocs or notifiers that rebuild too much or leak.",
+      "Flutter",
+    ],
+    [
+      "flutterui",
+      "Flutter UI & Performance",
+      "gauge",
+      "Rebuilds, lists, overflow and heavy work on the UI thread",
+      "Review Flutter interface code: whole trees rebuilt for a small change, long lists built without a lazy builder, heavy parsing or image work on the UI thread, layouts that overflow on small screens, large text or the other reading direction, tap targets that are too small and widgets with no semantic label.",
+      "Flutter",
+    ],
+    [
+      "flutterrelease",
+      "Flutter Platform & Release",
+      "smartphone",
+      "Permissions, deep links, storage and release settings",
+      "Review the platform and release side of a Flutter app: Android and iOS permissions that the code does not use or uses without a declared reason, deep links and intents that open screens without a check, tokens kept in plain preferences, debug flags, test endpoints and logging left on in release builds, and dependency constraints in pubspec that are open or conflict. Never quote secret values.",
+      "Flutter",
+    ],
   ].map(([id, name, icon, desc, brief, group], i) => ({
     id,
     name,
@@ -323,7 +355,29 @@ export const agents = [
     ai: true,
   })),
 ];
-for (const a of agents) a.group ??= "Core";
+for (const a of agents) {
+  a.group ??= "Core";
+  // Shown only for projects that contain a Flutter app.
+  if (a.group === "Flutter") a.needs = "flutter";
+}
+// A pubspec.yaml at the root or up to two folders down marks a Flutter or
+// Dart project.
+export function hasFlutter(root, depth = 2) {
+  try {
+    if (fs.existsSync(path.join(root, "pubspec.yaml"))) return true;
+    if (!depth) return false;
+    return fs
+      .readdirSync(root, { withFileTypes: true })
+      .some(
+        (e) =>
+          e.isDirectory() &&
+          !skip.test(e.name) &&
+          hasFlutter(path.join(root, e.name), depth - 1),
+      );
+  } catch {
+    return false;
+  }
+}
 // Critical Paths ignores the run's model and effort. It always uses this
 // setting, written as provider:model:effort.
 export function criticalPin() {
@@ -455,7 +509,10 @@ export const js = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 export const code =
   /\.(?:py|rb|go|rs|java|kts?|swift|cs|c|h|cc|cpp|hpp|mm?|scala|dart|exs?|lua|sh|ps1|pl|astro|twig|erb|scss|sass|less|ya?ml|toml|graphql|proto)$/i;
 const manifest =
-  /(?:^|\/)(?:package\.json|composer\.json|requirements[\w.-]*\.txt|go\.mod|Gemfile|pom\.xml|build\.gradle(?:\.kts)?|Dockerfile)$/;
+  /(?:^|\/)(?:package\.json|composer\.json|requirements[\w.-]*\.txt|go\.mod|Gemfile|pom\.xml|build\.gradle(?:\.kts)?|Dockerfile|AndroidManifest\.xml|Info\.plist|Podfile)$/;
+// Locked dependency versions. Listed in the inventory, never sent to an AI.
+export const lockfile =
+  /(?:^|\/)(?:package-lock\.json|composer\.lock|pubspec\.lock|Cargo\.lock|Gemfile\.lock)$/;
 // Files whose text an AI agent may request.
 export const readable = (f) =>
   js.test(f) ||
@@ -566,7 +623,7 @@ export function inventory(p, deep = false) {
     if (
       !readable(name) &&
       !/\.(?:svg|webp|png|jpg|jpeg|gif|avif|mp4|webm|woff2?)$/i.test(name) &&
-      name !== "package-lock.json"
+      !lockfile.test(name)
     )
       return;
     const section = area(p, f);

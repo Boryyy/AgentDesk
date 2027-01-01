@@ -1,6 +1,6 @@
 # AgentDesk
 
-AgentDesk is a local review panel for software projects. Choose a checkout, a section and one or more of 33 specialists. Twenty have local checks. Thirteen run in AI audit mode only: twelve cover business logic, data and product behavior, and Critical Paths reviews the riskiest code at full depth. The manager tracks work, priorities and evidence. The HR panel tracks feedback, disables assignments and lets you rehire specialists. Use the dashboard or run commands from a terminal such as T3.
+AgentDesk is a local review panel for software projects. Choose a checkout, a section and one or more of 37 specialists. Twenty have local checks. Seventeen run in AI audit mode only: twelve cover business logic, data and product behavior, three review Flutter apps, Critical Paths reviews the riskiest code at full depth, and Known Vulnerabilities checks locked dependencies against published advisories. The manager tracks work, priorities and evidence. The HR panel tracks feedback, disables assignments and lets you rehire specialists. Use the dashboard or run commands from a terminal such as T3.
 
 ## Get started
 
@@ -108,6 +108,7 @@ node control.mjs run agentdesk all bugs,tests
 node control.mjs deep agentdesk
 node control.mjs review agentdesk all forms --provider cursor
 node control.mjs audit agentdesk all bugs,reliability "Trace cancellation" --provider claude
+node control.mjs audit agentdesk all cve --provider codex --advisories
 node control.mjs research agentdesk all docs --provider codex
 node control.mjs status
 node control.mjs evidence
@@ -152,6 +153,22 @@ By default it picks files by what their paths name. To choose them yourself, add
 ```
 
 It runs on Codex with `gpt-6.3-astra` at `xhigh` effort. Set `AGENTDESK_CRITICAL` to `provider:model:effort`, for example `claude:fable:max`, to change that. A run can take up to 30 sessions and several hours of allowance, so select it on purpose. The report names the files that did not fit. Findings are claims from reading the code, and no code runs: confirm them before you act.
+
+### Known Vulnerabilities
+
+This specialist looks up facts. It does not ask a model to remember them.
+
+1. It reads the locked versions in `package-lock.json`, `composer.lock`, `pubspec.lock`, `Cargo.lock`, `Gemfile.lock` and pinned `requirements.txt` files.
+2. It asks the public [OSV](https://osv.dev) database which of those exact versions have advisories.
+3. AI sessions check in your code whether each affected package and feature is used, for up to 40 advisories a run.
+
+The report lists every advisory with its CVE, level, fixed version and lockfile line. Findings are the ones that matter for this code, each citing the line that uses the package or declares it.
+
+The lookup is off unless you allow it. Tick **Look up known vulnerabilities** in the run form, or add `--advisories` in the terminal. It sends the ecosystem, name and version of each dependency to osv.dev, and no code. Packages that do not come from the public registry of their ecosystem are left out, as is a requirements file that names another index. Go modules and yarn and pnpm lockfiles are not read. Advisory findings are not put to the verification pass, because the verifier cannot read the advisory database.
+
+### Flutter specialists
+
+Projects with a `pubspec.yaml` at the root or up to two folders down get three more AI specialists: State & Lifecycle, UI & Performance, and Platform & Release. They read Dart files, `pubspec.yaml`, `analysis_options.yaml`, `AndroidManifest.xml`, `Info.plist`, Gradle files and the `Podfile`. Other projects do not show them.
 
 ## Local operation and development
 

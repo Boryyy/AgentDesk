@@ -69,7 +69,13 @@ const jobTime = (j) =>
     : "Started — · Queued " + date(j.run.time);
 const visibleOpen = (f) => !f.done && !f.hidden;
 const enabled = () =>
-  data.agents.filter((a) => !data.disabled.includes(a.id) && !fired(a.id));
+  data.agents.filter(
+    (a) =>
+      !data.disabled.includes(a.id) &&
+      !fired(a.id) &&
+      // Specialists for one stack show only where the project has it.
+      (!a.needs || project?.[a.needs]),
+  );
 function findings(items) {
   return items.flatMap((j) => {
     const run =
@@ -556,6 +562,7 @@ function rememberDraft(form) {
     model: $("#model").value,
     verify: fields.has("verify"),
     research: fields.has("web"),
+    advisories: fields.has("advisories"),
     selected: fields.getAll("agent"),
   };
 }
@@ -606,6 +613,8 @@ function startForm(id, prior) {
         <small>A second pass checks citations and groups duplicates within each batch. Uses extra AI allowance.</small>
         <label class="researchOpt" id="researchBox"><input type="checkbox" id="webOpt" name="web" ${prior?.research ? "checked" : ""}>Allow public web research</label>
         <small id="webInfo">Search queries may leave the provider. Leave this off for private work.</small>
+        <label class="researchOpt"><input type="checkbox" name="advisories" ${prior?.advisories ? "checked" : ""}>Look up known vulnerabilities</label>
+        <small>Lets the Known Vulnerabilities specialist send the names and versions of public dependencies to osv.dev. No code is sent.</small>
       </div>
     </div>
     <div id="agentChoices"><label>Agents <small id="chosenCount"></small></label><div class="picker">${button("suggest", "Let manager select by file type", "briefcase-business", "more")}<small id="suggested"></small></div><div class="presets">${["All", ...groups(), "None"].map((g) => button("pickGroup", g, "", "miniBtn", attr(g))).join("")}</div><div class="choices">${data.agents
@@ -748,6 +757,8 @@ function startForm(id, prior) {
         {
           model: (f.get("model") || "").trim() || undefined,
           effort: f.get("effort") || undefined,
+          advisories:
+            (f.get("mode") === "agent" && f.has("advisories")) || undefined,
         },
       );
     } catch (err) {

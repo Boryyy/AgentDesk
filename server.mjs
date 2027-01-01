@@ -6,7 +6,14 @@ import { verify, comparison } from "./evidence.mjs";
 import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { dataDir, discover, choose, publicProviders } from "./providers.mjs";
-import { areas, agents, git, checkSections, criticalPin } from "./catalog.mjs";
+import {
+  areas,
+  agents,
+  git,
+  checkSections,
+  criticalPin,
+  hasFlutter,
+} from "./catalog.mjs";
 // Lets a later verification say whether the code moved on after the audit.
 function commitOf(root) {
   try {
@@ -58,6 +65,8 @@ for (const p of projects) {
     throw Error("Invalid project entry.");
   checkSections(p);
   p.root = path.resolve(import.meta.dirname, p.root);
+  // Decides whether the Flutter specialists are offered for this project.
+  p.flutter = hasFlutter(p.root);
 }
 const test = process.argv.includes("--test-panel");
 const port = test ? (process.env.AGENTDESK_TEST_PORT === "0" ? 0 : 4748) : 4747;
@@ -237,7 +246,9 @@ function queue() {
 }
 function candidates(run) {
   return run.jobs.flatMap((j) =>
-    j.status === "completed"
+    // Advisory findings rest on the advisory database, which the verifier
+    // cannot read, so they are not put to it.
+    j.status === "completed" && j.agent !== "cve"
       ? (j.findings || []).map((f, i) => ({
           key: j.id + ":" + i,
           agent: j.agent,
@@ -382,6 +393,7 @@ async function execute(run, job, signal) {
       scope: run.scope,
       mode: run.mode,
       research: run.research,
+      advisories: run.advisories,
       provider: pinned
         ? {
             ...choose(providers, pinned.provider),
@@ -408,11 +420,13 @@ async function execute(run, job, signal) {
         new URL(
           pinned
             ? "./critical.mjs"
-            : run.mode === "agent"
-              ? "./agent-run.mjs"
-              : run.mode === "deep"
-                ? "./deep.mjs"
-                : "./check.mjs",
+            : run.mode === "agent" && job.agent === "cve"
+              ? "./cve.mjs"
+              : run.mode === "agent"
+                ? "./agent-run.mjs"
+                : run.mode === "deep"
+                  ? "./deep.mjs"
+                  : "./check.mjs",
           import.meta.url,
         ),
         {
@@ -435,11 +449,13 @@ async function execute(run, job, signal) {
         },
         pinned
           ? 14400000
-          : ["agent", "deep"].includes(run.mode)
-            ? slow(run)
-              ? 1830000
-              : 930000
-            : 120000,
+          : run.mode === "agent" && job.agent === "cve"
+            ? 3600000
+            : ["agent", "deep"].includes(run.mode)
+              ? slow(run)
+                ? 1830000
+                : 930000
+              : 120000,
       );
       worker.once("error", reject);
       worker.on("message", (msg) => {
@@ -568,6 +584,7 @@ async function action(url, b) {
       ["local", "codex", "deep", "agent"].includes(b.mode) &&
         (b.verify === undefined || typeof b.verify === "boolean") &&
         (b.research === undefined || typeof b.research === "boolean") &&
+        (b.advisories === undefined || typeof b.advisories === "boolean") &&
         typeof b.brief === "string" &&
         b.brief.length <= 1500,
     );
@@ -650,6 +667,9 @@ async function action(url, b) {
       scope: b.scope,
       brief: ["agent", "codex"].includes(b.mode) ? b.brief : "",
       research: b.mode === "agent" && b.research === true,
+      // Allows Known Vulnerabilities to send public package names and
+      // versions to the OSV advisory database.
+      advisories: b.mode === "agent" && b.advisories === true,
       mode: b.mode,
       verify: b.mode === "agent" && b.verify !== false,
       commit: commitOf(p.root),

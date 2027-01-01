@@ -10,6 +10,9 @@ for (const name of ["model", "effort"]) {
     throw Error("Specify a value for --" + name);
   extra[name] = value;
 }
+// Lets Known Vulnerabilities send public package names to osv.dev.
+const lookup = argv.indexOf("--advisories");
+if (lookup >= 0) argv.splice(lookup, 1);
 const flag = argv.findIndex(
   (x) => x === "--provider" || x.startsWith("--provider="),
 );
@@ -163,7 +166,8 @@ else if (cmd === "team" || cmd === "hr") {
             .filter(
               (a) =>
                 !state.disabled.includes(a.id) &&
-                !state.employment[a.id]?.firedAt,
+                !state.employment[a.id]?.firedAt &&
+                (!a.needs || p[a.needs]),
             )
             .map((a) => a.id)
         : agent.split(",");
@@ -175,6 +179,7 @@ else if (cmd === "team" || cmd === "hr") {
     ...extra,
     provider,
     research: cmd === "research",
+    advisories: lookup >= 0 || undefined,
     brief: focus.join(" "),
   });
 } else if (cmd === "run" || cmd === "review") {

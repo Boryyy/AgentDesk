@@ -356,11 +356,11 @@ export async function runAgent(task, signal, notify = () => {}, invoke) {
   );
   return { ...report, checked: items.length, ...logs };
 }
-// Critical Paths has its own worker entry in critical.mjs.
+// Critical Paths and Known Vulnerabilities have their own worker entries.
 if (
   parentPort &&
   workerData?.mode === "agent" &&
-  workerData.id !== "critical"
+  !["critical", "cve"].includes(workerData.id)
 ) {
   const controller = new AbortController();
   parentPort.on("message", () => controller.abort());
